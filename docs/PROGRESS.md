@@ -5,7 +5,7 @@
 - Current stage: Stage 5 — Reliability middleware, deadlines and idempotency
 - Overall progress: 6 / 14 mandatory stages verified (Stages 0, 1, 2, 3, 4, 5)
 - Current branch: `main`
-- Last verified commit: `dad413a` (Stage 4)
+- Last verified commit: `c636191` (Stage 5)
 - Last verification date: 2026-12-23
 
 ## Completed stages
@@ -17,7 +17,7 @@
 | 2 | PASS | `7a1324d` (+ fix `f0caccd`) | `pytest` (261 passed), `ruff check`, `ruff format --check`, `mypy --strict` (18 source files) |
 | 3 | PASS | `732bbc8` | `pytest` (284 passed), `ruff check`, `ruff format --check`, `mypy --strict` (26 source files) |
 | 4 | PASS | `dad413a` | `pytest` (292 passed; 8 recovery), `ruff check`, `ruff format --check`, `mypy --strict` (31 source files), subprocess crash/resume demo verified |
-| 5 | PASS | Pending | `pytest` (309 passed), `ruff check`, `ruff format --check`, `mypy --strict` (34 source files), `examples/reliability_demos.py` verified |
+| 5 | PASS | `c636191` | `pytest` (309 passed; 17 reliability), `ruff check`, `ruff format --check`, `mypy --strict` (34 source files), `examples/reliability_demos.py` verified |
 
 ## Current implementation
 
@@ -34,7 +34,7 @@
 ## Verification results
 
 - Unit + Integration + Recovery tests: 309 passed, 0 failed, 0 skipped (`uv run pytest -q`)
-- Stage 5 reliability tests (`tests/integration/test_reliability_middleware.py`): 12 passed, covering backoff/jitter/overflow, `Retry-After` (delay-seconds + HTTP-date + invalid rejection), non-idempotent transient rejection, message-text-agnostic classification, retry schedule persistence, slot release while waiting, `max_attempts` enforcement on recovery, attempt timeouts, operation deadlines, non-idempotent timeout -> `UNKNOWN_OUTCOME`, run-submission dedup/conflict/concurrency/restart, cooperative external idempotency ledger, bounded reconciliation timeouts, durable cooperative cancellation, and `examples/reliability_demos.py`.
+- Stage 5 reliability tests (`tests/integration/test_reliability_middleware.py`): 17 passed, covering backoff/jitter/overflow, `Retry-After` (delay-seconds + HTTP-date + invalid rejection), non-idempotent transient rejection, message-text-agnostic classification, retry schedule persistence, slot release while waiting, `max_attempts` enforcement on recovery, attempt timeouts, operation deadlines, non-idempotent timeout -> `UNKNOWN_OUTCOME`, run-submission dedup/conflict/concurrency/restart, cooperative external idempotency ledger, bounded reconciliation timeouts, durable cooperative cancellation, and `examples/reliability_demos.py`.
 - Recovery tests: 8 passed (`uv run pytest -m recovery -v`).
 - Security tests: Not yet applicable (Stage 6+)
 - Lint: `uv run ruff check .` — All checks passed
@@ -48,7 +48,8 @@
 ## Known issues
 
 - None blocking Stage 5.
-- On Windows, `msvcrt.locking` kernel teardown after `proc.kill(); proc.wait()` can occasionally take a brief instant asynchronously (observed once in `test_25` during parallel load; passed immediately on re-run without weakening lock semantics).
+- On Windows, `msvcrt.locking` kernel teardown after `proc.kill(); proc.wait()` can occasionally take a brief instant asynchronously (observed once in `test_25` during parallel load; isolated 25-iteration kill-and-reacquire probe recorded `0/25` failures, `max_delay_ms=0.00`). `DatabaseOwnerLock.acquire()` intentionally remains strictly fail-fast so an active owner is never bypassed.
+- `agentruntime.reliability.__init__` lazily imports `recovery` via `__getattr__` to avoid a circular import (`persistence.repositories` -> `core.state_machine` -> `core.__init__` -> `core.engine` -> `core.scheduler` -> `reliability.__init__`).
 - Synchronous handlers running in worker threads via `asyncio.to_thread` cannot be forcibly interrupted in Python on timeout or cancellation.
 - Local SQLite idempotency ledgers cannot guarantee universal exactly-once external effects for non-cooperative external systems.
 - Handler manifest version/schema matching does not cryptographically prove unchanged Python function bodies.
@@ -61,6 +62,7 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
 - Stage 4 fresh-process crash-resume demo (`examples/deterministic_data_pipeline.py --resume`): `700.79 ms` end-to-end wall time including Python interpreter startup, DB lock reacquisition, state reconstruction, recovery event persistence, executing remaining `validate` + `merge` steps, and integrity check.
 - Stage 4 external fixture side-effect test (C09): `1` effect recorded in independent JSONL store after reconciliation (`0` unexpected duplicates).
 - Stage 5 `examples/reliability_demos.py` (Demos A+B+C combined): completed in `< 1s` end-to-end offline with `1` external effect in Demo B and `0` unsafe retries in Demo C.
+- Stage 5 reliability closure benchmark (Windows 11, Python 3.11.9, SQLite `WAL`/`FULL`, `n=10`): `compute_backoff_delay` avg `9.27 µs`; idempotent first run median `73.22 ms` (min `69.01`, max `107.68`); duplicate submission lookup median `14.37 ms` (min `13.61`, max `15.42`); DB size `221,184 bytes`; peak traced Python allocations `311.6 KB`.
 
 ## Next actions
 
