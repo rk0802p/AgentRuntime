@@ -20,6 +20,7 @@ from agentruntime.models.common import (
     Sha256Hex,
     StepId,
     UtcDatetime,
+    canonical_json,
     deep_freeze,
     deep_thaw,
     utc_now,
@@ -226,6 +227,8 @@ class InMemoryRunContext:
     ) -> None:
         now = utc_now()
         self.active_concurrency = max(0, self.active_concurrency - 1)
+        # Ensure non-finite floats and non-JSON values never enter execution state.
+        canonical_json(output)
         frozen_out: Mapping[str, Any] = deep_freeze(output)
         self.outputs[step_id] = frozen_out
 

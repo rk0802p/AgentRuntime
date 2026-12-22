@@ -494,3 +494,22 @@ async def test_26_controlled_shutdown_cancels_cleanly() -> None:
     funcs.register("quick", lambda _inp: {"ok": True})
     follow_up = await engine.run(_wf(_fn_step("q", "quick", outputs=("ok",))))
     assert follow_up.status is RunStatus.SUCCEEDED
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_value",
+    [float("nan"), float("inf"), float("-inf"), object()],
+)
+async def test_non_json_or_non_finite_output_rejected_as_structured_failure(
+    bad_value: Any,
+) -> None:
+    funcs = FunctionRegistry()
+    funcs.register("bad_out", lambda _inp: {"value": bad_value})
+
+    engine = ExecutionEngine(function_registry=funcs)
+    result = await engine.run(_wf(_fn_step("s1", "bad_out", outputs=("value",))))
+    assert result.status is RunStatus.FAILED
+    assert result.step_statuses["s1"] is StepStatus.FAILED
+    assert "s1" not in result.outputs
+    assert result.errors[0].code == "INVALID_OUTPUT_TYPE"
