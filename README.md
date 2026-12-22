@@ -4,7 +4,7 @@
 
 AgentRuntime provides the underlying infrastructure needed to run multi-step deterministic, agentic, and hybrid workflows reliably on a local machine—without requiring GPUs, Docker, PostgreSQL, Redis, or cloud accounts.
 
-> **Project status:** Stage 0 complete (foundation, contracts specification, tooling, and environment initialized). Runtime features are being implemented incrementally stage by stage.
+> **Project status:** **Stages 0–8 complete** (`main` @ `acb0e2c`, 370 offline tests passing, `mypy --strict` clean across 63 source files). Next up: Stage 9 (OpenTelemetry tracing and side-effect-free replay).
 
 ## Why AgentRuntime?
 
@@ -28,6 +28,22 @@ AgentRuntime addresses these runtime-level concerns independently of the specifi
 5. **Reproducibility** — Side-effect-free historical replay separate from live re-runs and crash resumes.
 6. **Accessibility** — Offline-first core running on modest consumer hardware (Windows 11 and Linux, Python 3.11+).
 
+## Implemented Capabilities (Stages 0–8)
+
+| Stage | Capability | Highlights |
+|-------|------------|------------|
+| 0 | Foundation & Tooling | Python 3.11+ (`uv`), strict `mypy`, `ruff`, architecture & threat docs |
+| 1 | Typed Contracts & Validation | Immutable strict Pydantic v2 models, pure state machines, Kahn's DAG validator, canonical SHA-256 hashing |
+| 2 | DAG Scheduler & Registries | Trusted `FunctionRegistry`/`ToolRegistry`, isolated `InMemoryRunContext`, bounded async `DAGScheduler`, `ExecutionEngine` |
+| 3 | SQLite Persistence | `aiosqlite` (WAL + `synchronous=FULL` + `foreign_keys=ON`), transactional migrations (`v001`–`v006`), `DatabaseOwnerLock`, event store & checksum-verified checkpoints |
+| 4 | Crash Recovery & Resume | Handler manifests, authoritative state reconstruction, `ReconciliationAdapter`, subprocess crash/resume without repeating committed steps |
+| 5 | Reliability Middleware | Typed error taxonomy, exponential backoff + jitter + `Retry-After`, persistent retry schedules, deadlines, cooperative cancellation, run-submission & operation-ledger idempotency |
+| 6 | Security & Human Approvals | Default-deny versioned `SecurityPolicy`, `PolicyEvaluator`, `FilesystemGuard`, centralized secret redaction, persistent human approvals bound to exact arguments & policy fingerprints |
+| 7 | Model Providers & Agent Loop | Provider-independent `ModelProvider` contract, offline `MockModelProvider`, optional `GeminiProvider` (live-unverified), durable `AgentLoopRunner`, shared `workflow_budgets`, bounded offline JSON Schema validation (`jsonschema`, Draft 2020-12 / Draft-07) |
+| 8 | MCP Integration | Official MCP Python SDK (`mcp==2.4.0`, optional extra `[mcp]`), local `stdio` subprocess lifecycle, paginated discovery, namespaced tool registration (`mcp.<server>.<tool>`), schema drift detection, shared policy/approval/ledger dispatch, and constrained management MCP server |
+
+**Not yet implemented (Stages 9–13):** OpenTelemetry tracing, side-effect-free replay, public SDK/CLI/REST API, YAML workflow loader, broader fault-injection benchmarks, installable release packaging, and optional dashboard.
+
 ## Environment & Hardware Constraints
 
 - **OS:** Windows 11 and Linux
@@ -38,16 +54,28 @@ AgentRuntime addresses these runtime-level concerns independently of the specifi
 ## Quickstart (Development Setup)
 
 ```powershell
-# Sync environment from lockfile
+# Sync environment from lockfile (add --extra mcp for MCP client/server support)
 uv sync --locked
 
-# Run offline tests
+# Run offline tests (370 tests)
 uv run pytest -q
 
-# Lint, format check, and type check
+# Lint, format check, and strict type check
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src/agentruntime
+```
+
+### Reference Demonstrations
+
+All reference demos run offline without paid API keys:
+
+```powershell
+uv run python examples/deterministic_data_pipeline.py
+uv run python examples/reliability_demos.py
+uv run python examples/security_demos.py
+uv run python examples/agent_demos.py
+uv run python examples/mcp_demos.py
 ```
 
 ## Scope & Explicit Non-Goals
@@ -57,6 +85,7 @@ AgentRuntime is an educational, realistically engineered local runtime inspired 
 See:
 - [Architecture](docs/ARCHITECTURE.md)
 - [Execution Semantics](docs/EXECUTION_SEMANTICS.md)
+- [MCP Integration Guide](docs/MCP_INTEGRATION.md)
 - [Threat Model](docs/THREAT_MODEL.md)
 - [Limitations](docs/LIMITATIONS.md)
 - [Roadmap](docs/ROADMAP.md)
