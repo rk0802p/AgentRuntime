@@ -1,0 +1,25 @@
+# Requirements Traceability Matrix
+
+A requirement is marked complete only when both implementation evidence and automated verification evidence exist.
+
+| ID | Requirement | Stage | Implementation | Verification | Status |
+|----|-------------|-------|----------------|--------------|--------|
+| R01 | Typed workflow validation | 1 | Pending | Pending | NOT STARTED |
+| R02 | Dependency-aware scheduling | 2 | Pending | Pending | NOT STARTED |
+| R03 | Persistent execution state | 3 | Pending | Pending | NOT STARTED |
+| R04 | Atomic state and event persistence | 3 | Pending | Pending | NOT STARTED |
+| R05 | Crash recovery | 4 | Pending | Pending | NOT STARTED |
+| R06 | Bounded retries | 5 | Pending | Pending | NOT STARTED |
+| R07 | Duplicate-effect prevention | 5 | Pending | Pending | NOT STARTED |
+| R08 | Tool permissions | 6 | Pending | Pending | NOT STARTED |
+| R09 | Persistent approvals | 6 | Pending | Pending | NOT STARTED |
+| R10 | Dynamic agent execution | 7 | Pending | Pending | NOT STARTED |
+| R11 | Runtime budgets | 7 | Pending | Pending | NOT STARTED |
+| R12 | MCP integration | 8 | Pending | Pending | NOT STARTED |
+| R13 | Structured tracing | 9 | Pending | Pending | NOT STARTED |
+| R14 | Side-effect-free replay | 9 | Pending | Pending | NOT STARTED |
+| R15 | Developer interfaces (SDK/CLI/API) | 10 | Pending | Pending | NOT STARTED |
+| R16 | Reference workflows | 11 | Pending | Pending | NOT STARTED |
+| R17 | Fault injection | 12 | Pending | Pending | NOT STARTED |
+| R18 | Reproducible benchmarks | 12 | Pending | Pending | NOT STARTED |
+| R19 | Installable release | 13 | Pending | Pending | NOT STARTED |

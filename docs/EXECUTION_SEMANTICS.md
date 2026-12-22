@@ -1,0 +1,94 @@
+# Execution Semantics
+
+This document specifies the state transitions, persistence boundaries, crash recovery rules, retry policies, and side-effect guarantees that AgentRuntime must uphold.
+
+## Workflow Model
+
+AgentRuntime executes versioned, immutable **directed acyclic graphs (DAGs)** of steps. Three workflow categories are supported:
+1. **Deterministic** — predefined local functions and tools.
+2. **Agentic** — a step containing a bounded internal LLM tool-calling loop.
+3. **Hybrid** — deterministic steps combined with bounded agent steps.
+
+Arbitrary graph cycles are outside v1.
+
+## Step States
+
+| State | Meaning |
+|-------|---------|
+| `PENDING` | Waiting on upstream dependencies |
+| `READY` | Dependencies satisfied; eligible to be claimed |
+| `RUNNING` | Claimed and actively executing an attempt |
+| `WAITING_RETRY` | Failed retryably; scheduled to retry after persisted timestamp |
+| `WAITING_APPROVAL` | Blocked awaiting an explicit human approval decision |
+| `UNKNOWN_OUTCOME` | Interrupted non-idempotent/unreconcilable external effect; requires inspection/reconciliation |
+| `SUCCEEDED` | Required result durably committed (terminal) |
+| `FAILED` | Non-retryable failure or retry/budget exhaustion (terminal) |
+| `SKIPPED` | Skipped due to upstream failure or explicit branch rule (terminal) |
+| `CANCELLED` | Cancelled without unresolved external side effect (terminal) |
+
+A run enters an overall waiting state only when no other eligible steps can make progress. Terminal records cannot transition back to running.
+
+## State Transition & Event Commit Rules
+
+Every meaningful state transition updates persistent execution state and appends a monotonically sequenced record to `execution_events` within the **same SQLite transaction**.
+
+No SQLite transaction may remain open during external I/O (network calls, model requests, MCP invocations, or blocking tool execution).
+
+## External Side-Effect Categories
+
+Tool side-effect classifications are declared by trusted developers/administrators—never accepted from model responses or untrusted tool metadata.
+
+| Category | Recovery / Retry Policy |
+|----------|-------------------------|
+| Pure function | Safe to repeat |
+| Read-only tool | Generally safe to retry subject to its contract |
+| Idempotent external tool | Retry using the same logical operation idempotency key |
+| Reconcilable operation | Query external system for operation status before retrying |
+| Non-idempotent, unreconcilable | Pause in `UNKNOWN_OUTCOME`; never blindly retry |
+
+## Tool Dispatch Protocol
+
+1. Validate requested operation and arguments against schema.
+2. Evaluate default-deny tool permission policy.
+3. Verify bound human approval if required (run ID, logical operation ID, tool identity/version, canonical argument hash, policy version, expiry).
+4. Assign or recover stable logical operation ID.
+5. Atomically persist dispatch intent (`TOOL_DISPATCH_INTENDED`).
+6. Execute tool **outside** the database transaction.
+7. Validate returned result and enforce size limits.
+8. Atomically commit result and `TOOL_COMPLETED` event.
+9. Mark step `SUCCEEDED` only after its required result is committed.
+10. On restart, reconcile interrupted dispatch intents using the tool's recovery category.
+
+## Explicit Guarantee Boundaries
+
+SQLite guarantees atomicity for **local** database state only. It cannot create a distributed transaction across an arbitrary third-party API or local filesystem side effect.
+
+AgentRuntime therefore **does not claim universal exactly-once external execution**. It guarantees:
+- Exactly-once logical completion records inside the local database.
+- No re-execution of already-committed steps during recovery.
+- At-least-once attempts where retry policies allow them.
+- Duplicate-effect prevention for cooperative idempotent tools.
+- Conservative `UNKNOWN_OUTCOME` pausing for ambiguous non-idempotent operations.
+
+## Resume vs. Replay vs. Re-run
+
+- **Resume:** Continues an interrupted run from persisted state without repeating committed steps.
+- **Replay:** Reconstructs a historical run strictly from recorded events/payloads with zero live model or tool calls. Returns `REPLAY_UNAVAILABLE` when required payloads were not retained.
+- **Re-run:** Starts a brand-new run ID executing live steps against current providers/tools.
+
+## Core Non-Negotiable Invariants
+
+1. No step runs before its dependencies are resolved.
+2. Committed steps are never re-executed during recovery.
+3. Terminal states never silently revert to running.
+4. Every execution attempt has a unique ID.
+5. Retries preserve the logical operation ID.
+6. Approvals bind strictly to exact approved operations and arguments.
+7. Unknown external outcomes are never silently treated as success.
+8. Execution budgets and retry counts survive restarts.
+9. Replay performs zero live model or tool calls.
+10. Unauthorized operations never reach tool handlers.
+11. Concurrent scheduling cannot claim a step twice.
+12. Runs cannot resume under a modified workflow definition hash.
+13. Persisted state and durable events remain consistent.
+14. Failures do not silently discard completed independent branches.

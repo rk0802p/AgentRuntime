@@ -1,0 +1,39 @@
+# AgentRuntime Roadmap
+
+## Milestones
+
+| Milestone | Stages | Outcome |
+|-----------|--------|---------|
+| 1 — Functional engine | 0–3 | Validated workflows execute and persist across restarts |
+| 2 — Durable engine | 4–5 | Interrupted runs recover safely with bounded retries and idempotency |
+| 3 — AI infrastructure | 6–8 | Model-driven workflows and MCP tools under policy, approval, and budget controls |
+| 4 — Developer product | 9–11 | Observability, replay, SDK, CLI, API, and reference workflows |
+| 5 — Portfolio release | 12–13 | Fault injection, benchmarks, CI, packaging, and release verification |
+| Optional stretch | 14 | Visual dashboard and optional framework adapters |
+
+## Stage Checklist
+
+- [x] **Stage 0** — Repository initialization and technical specification
+- [ ] **Stage 1** — Domain models and execution contracts
+- [ ] **Stage 2** — Deterministic execution engine
+- [ ] **Stage 3** — Durable persistence and transactional event store
+- [ ] **Stage 4** — Crash recovery and resumable execution
+- [ ] **Stage 5** — Reliability middleware, deadlines, and idempotency
+- [ ] **Stage 6** — Tool security and human-in-the-loop approvals
+- [ ] **Stage 7** — LLM provider abstraction and bounded agent execution
+- [ ] **Stage 8** — MCP client and server integration
+- [ ] **Stage 9** — Event inspection, observability, and execution replay
+- [ ] **Stage 10** — Python SDK, CLI, and local REST API
+- [ ] **Stage 11** — Realistic reference workflows
+- [ ] **Stage 12** — Reliability testing, fault injection, and performance benchmarks
+- [ ] **Stage 13** — Documentation, packaging, and release
+- [ ] **Stage 14** — Optional visual dashboard and framework integrations
+
+## Out of Scope for v1
+
+- Kubernetes deployment or distributed execution clusters
+- Multi-tenant cloud services, billing, or authentication infrastructure
+- Model training, fine-tuning, or local LLM hosting
+- Full no-code visual workflow builder
+- Arbitrary execution of untrusted code (OS-level sandboxing)
+- Universal exactly-once side-effect guarantees across external services
