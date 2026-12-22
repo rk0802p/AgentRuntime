@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from agentruntime.models.common import (
     FrozenContract,
@@ -14,6 +14,16 @@ from agentruntime.models.common import (
     Sha256Hex,
     UtcDatetime,
 )
+
+PolicyVersionKey = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=256,
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]*$",
+    ),
+]
 
 
 class ApprovalStatus(StrEnum):
@@ -46,7 +56,7 @@ class ApprovalRequest(FrozenContract):
     tool_name: Identifier
     tool_version: SemVer
     argument_hash: Sha256Hex
-    policy_version: Identifier
+    policy_version: PolicyVersionKey
     status: ApprovalStatus = ApprovalStatus.REQUESTED
     reason: str = Field(default="", max_length=1000)
     requested_at: UtcDatetime

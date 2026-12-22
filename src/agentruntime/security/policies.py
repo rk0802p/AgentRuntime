@@ -116,7 +116,15 @@ class SecurityPolicy(FrozenContract):
         return sha256_hex(self.model_dump(mode="json"))
 
     def version_key(self) -> str:
-        """Return a stable combined identifier ``<policy_id>:<version>:<hash[:12]>``."""
+        """Return the canonical policy version key with full SHA-256 fingerprint.
+
+        Format: ``<policy_id>:<version>:<full_sha256_hex>``. Used for all
+        security-critical policy binding and comparison checks.
+        """
+        return f"{self.policy_id}:{self.version}:{self.policy_hash()}"
+
+    def display_version_key(self) -> str:
+        """Return a shortened display identifier ``<policy_id>:<version>:<hash[:12]>``."""
         return f"{self.policy_id}:{self.version}:{self.policy_hash()[:12]}"
 
 
