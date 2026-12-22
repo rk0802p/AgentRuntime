@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_serializer, field_validator, model_validator
 
 from agentruntime.exceptions import WorkflowValidationError
 from agentruntime.models.common import (
@@ -18,6 +19,9 @@ from agentruntime.models.common import (
     StepId,
     UtcDatetime,
     canonical_json,
+    deep_freeze,
+    deep_thaw,
+    reject_duplicate_json_keys,
     reject_json_constant,
     sha256_hex,
 )
@@ -85,10 +89,12 @@ class OutputRef(FrozenContract):
     output_key: OutputKey
 
 
-def _validate_json_dict(value: dict[str, Any]) -> dict[str, Any]:
-    # Round-trip through canonical_json to reject non-JSON values and NaN/Inf.
+def _validate_and_freeze_json_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    # Round-trip through canonical_json to reject non-JSON values and NaN/Inf,
+    # then deep-freeze so nested dicts/lists cannot mutate hashes or definitions.
     canonical_json(value)
-    return value
+    frozen: Mapping[str, Any] = deep_freeze(value)
+    return frozen
 
 
 class StepDefinition(FrozenContract):
@@ -102,17 +108,32 @@ class StepDefinition(FrozenContract):
     provider: Identifier | None = None
     allowed_tools: tuple[Identifier, ...] = ()
     depends_on: tuple[StepDependency, ...] = ()
-    inputs: dict[str, Any] = Field(default_factory=dict)
-    input_refs: dict[str, OutputRef] = Field(default_factory=dict)
+    inputs: Mapping[str, Any] = Field(default_factory=dict, validate_default=True)
+    input_refs: Mapping[str, OutputRef] = Field(default_factory=dict, validate_default=True)
     outputs: tuple[OutputKey, ...] = ()
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=86400.0)
     approval: ApprovalRequirement = ApprovalRequirement.NONE
 
-    @field_validator("inputs")
+    @field_validator("inputs", mode="after")
     @classmethod
-    def _inputs_must_be_canonical_json(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return _validate_json_dict(value)
+    def _inputs_must_be_canonical_json(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
+        return _validate_and_freeze_json_mapping(value)
+
+    @field_validator("input_refs", mode="after")
+    @classmethod
+    def _freeze_input_refs(cls, value: Mapping[str, OutputRef]) -> Mapping[str, OutputRef]:
+        frozen: Mapping[str, OutputRef] = deep_freeze(value)
+        return frozen
+
+    @field_serializer("inputs")
+    def _serialize_inputs(self, value: Mapping[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = deep_thaw(value)
+        return result
+
+    @field_serializer("input_refs")
+    def _serialize_input_refs(self, value: Mapping[str, OutputRef]) -> dict[str, dict[str, str]]:
+        return {str(k): v.model_dump(mode="json") for k, v in value.items()}
 
     @model_validator(mode="after")
     def _validate_step_type_fields(self) -> Self:
@@ -163,18 +184,32 @@ class WorkflowDefinition(FrozenContract):
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
     steps: tuple[StepDefinition, ...] = Field(min_length=1)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Mapping[str, Any] = Field(default_factory=dict, validate_default=True)
 
-    @field_validator("metadata")
+    @field_validator("metadata", mode="after")
     @classmethod
-    def _metadata_must_be_canonical_json(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return _validate_json_dict(value)
+    def _metadata_must_be_canonical_json(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
+        return _validate_and_freeze_json_mapping(value)
+
+    @field_serializer("metadata")
+    def _serialize_metadata(self, value: Mapping[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = deep_thaw(value)
+        return result
 
     @classmethod
     def from_json(cls, raw: str) -> WorkflowDefinition:
-        """Parse and strictly validate a workflow definition from a JSON string."""
+        """Parse and strictly validate a workflow definition from a JSON string.
+
+        Rejects non-standard JSON constants (``NaN``, ``Infinity``), duplicate keys
+        at any nesting level, unknown fields, and unexpected string-to-number/bool
+        type coercion.
+        """
         try:
-            data = json.loads(raw, parse_constant=reject_json_constant)
+            data = json.loads(
+                raw,
+                parse_constant=reject_json_constant,
+                object_pairs_hook=reject_duplicate_json_keys,
+            )
         except (json.JSONDecodeError, ValueError) as exc:
             raise WorkflowValidationError(
                 f"Invalid workflow JSON: {exc}",
@@ -186,7 +221,7 @@ class WorkflowDefinition(FrozenContract):
                 code="INVALID_JSON",
             )
         try:
-            return cls.model_validate(data)
+            return cls.model_validate_json(raw, strict=True)
         except Exception as exc:
             raise WorkflowValidationError(
                 f"Workflow definition validation failed: {exc}",

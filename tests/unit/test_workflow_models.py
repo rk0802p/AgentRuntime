@@ -258,3 +258,55 @@ def test_canonical_json_rejects_non_finite_and_naive_datetime() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         canonical_json({"ts": datetime(2026, 1, 1, 12, 0)})
     assert canonical_json({"b": 1, "a": [2, 1]}) == '{"a":[2,1],"b":1}'
+
+
+@pytest.mark.unit
+def test_nested_workflow_collections_are_immutable_and_hash_is_stable() -> None:
+    wf = WorkflowDefinition(
+        name="immut_wf",
+        version="1.0.0",
+        steps=(
+            StepDefinition(
+                id="s1",
+                type=StepType.FUNCTION,
+                function="f.run",
+                inputs={"nested": {"k": 1}, "items": [1, 2]},
+                depends_on=(),
+            ),
+        ),
+        metadata={"m": {"x": 1}},
+    )
+    digest_before = wf.definition_hash()
+
+    with pytest.raises(TypeError):
+        wf.steps[0].inputs["nested"]["k"] = 999  # type: ignore[index]
+    with pytest.raises(TypeError):
+        wf.metadata["m"]["x"] = 42  # type: ignore[index]
+    with pytest.raises(TypeError):
+        wf.steps[0].input_refs["x"] = OutputRef(step_id="s0", output_key="y")  # type: ignore[index]
+    assert isinstance(wf.steps[0].inputs["items"], tuple)
+    assert wf.definition_hash() == digest_before
+
+
+@pytest.mark.unit
+def test_workflow_from_json_rejects_duplicate_keys_and_string_coercion() -> None:
+    dup_json = (
+        '{"name": "w", "version": "1.0.0", "steps": '
+        '[{"id": "s1", "type": "function", "function": "f.run", '
+        '"inputs": {"a": 1, "a": 2}}]}'
+    )
+    with pytest.raises(WorkflowValidationError) as exc_dup:
+        WorkflowDefinition.from_json(dup_json)
+    assert exc_dup.value.code == "INVALID_JSON"
+
+    for bad_coercion in [
+        '{"name": "w", "version": "1.0.0", "runtime": {"max_concurrency": "4"}, '
+        '"steps": [{"id": "s1", "type": "function", "function": "f.run"}]}',
+        '{"name": "w", "version": "1.0.0", "runtime": {"timeout_seconds": "10"}, '
+        '"steps": [{"id": "s1", "type": "function", "function": "f.run"}]}',
+        '{"name": "w", "version": "1.0.0", "runtime": {"max_concurrency": true}, '
+        '"steps": [{"id": "s1", "type": "function", "function": "f.run"}]}',
+    ]:
+        with pytest.raises(WorkflowValidationError) as exc_c:
+            WorkflowDefinition.from_json(bad_coercion)
+        assert exc_c.value.code == "SCHEMA_VALIDATION_ERROR"
