@@ -39,6 +39,7 @@ class RegisteredFunction:
     is_async: bool
     version: str = "1.0.0"
     description: str = ""
+    side_effect: SideEffectCategory = SideEffectCategory.PURE
     input_model: type[BaseModel] | None = None
     output_model: type[BaseModel] | None = None
 
@@ -153,6 +154,7 @@ class FunctionRegistry:
         *,
         version: str = "1.0.0",
         description: str = "",
+        side_effect: SideEffectCategory = SideEffectCategory.PURE,
         input_model: type[BaseModel] | None = None,
         output_model: type[BaseModel] | None = None,
     ) -> RegisteredFunction:
@@ -169,6 +171,7 @@ class FunctionRegistry:
             is_async=_is_async_handler(handler),
             version=version,
             description=description,
+            side_effect=side_effect,
             input_model=input_model,
             output_model=output_model,
         )

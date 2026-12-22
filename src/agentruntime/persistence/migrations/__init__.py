@@ -12,6 +12,7 @@ import aiosqlite
 from agentruntime.exceptions import MigrationError
 from agentruntime.models.common import utc_now
 from agentruntime.persistence.migrations.v001_initial import SQL_V001_INITIAL
+from agentruntime.persistence.migrations.v002_recovery import SQL_V002_RECOVERY
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +33,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=1,
         name="initial_durable_execution_schema",
         sql=SQL_V001_INITIAL,
+    ),
+    Migration(
+        version=2,
+        name="handler_manifests_and_recovery_decisions",
+        sql=SQL_V002_RECOVERY,
     ),
 )
 

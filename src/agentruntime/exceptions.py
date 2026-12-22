@@ -152,3 +152,29 @@ class CheckpointIntegrityError(PersistenceError):
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message, code=code, details=details)
+
+
+class RecoveryError(AgentRuntimeError):
+    """Raised when crash recovery or state reconstruction cannot proceed safely."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "RECOVERY_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+
+
+class HandlerCompatibilityError(RecoveryError):
+    """Raised when a required handler is missing or incompatible with a run manifest."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "HANDLER_INCOMPATIBLE",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)

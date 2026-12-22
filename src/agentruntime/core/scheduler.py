@@ -258,19 +258,24 @@ class DAGScheduler:
             )
         ctx.mark_step_cancelled(step_id, attempt, committed_event=committed)
 
-    async def execute(self, ctx: InMemoryRunContext) -> ExecutionResult:
+    async def execute(self, ctx: InMemoryRunContext, *, resuming: bool = False) -> ExecutionResult:
         """Execute all schedulable steps in ``ctx`` until completion or termination."""
         steps_by_id: dict[str, StepDefinition] = {step.id: step for step in ctx.workflow.steps}
         effective_concurrency = min(self._max_concurrency, ctx.workflow.runtime.max_concurrency)
-        claimed: set[str] = set()
+        claimed: set[str] = {
+            step.id
+            for step in ctx.workflow.steps
+            if ctx.get_step_status(step.id) not in {StepStatus.PENDING, StepStatus.READY}
+        }
         in_flight: dict[asyncio.Task[dict[str, Any]], tuple[str, StepAttempt]] = {}
 
-        await self._transition_run(
-            ctx,
-            RunStatus.RUNNING,
-            event_type=EventType.RUN_STARTED,
-            payload={"max_concurrency": effective_concurrency},
-        )
+        if not resuming or ctx.run_status is RunStatus.PENDING:
+            await self._transition_run(
+                ctx,
+                RunStatus.RUNNING,
+                event_type=EventType.RUN_STARTED,
+                payload={"max_concurrency": effective_concurrency, "resumed": resuming},
+            )
 
         try:
             while True:

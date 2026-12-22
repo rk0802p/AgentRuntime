@@ -8,7 +8,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | R02 | Dependency-aware scheduling | 2 | `src/agentruntime/tools/registry.py`, `src/agentruntime/core/context.py`, `src/agentruntime/core/scheduler.py`, `src/agentruntime/core/engine.py` | `tests/unit/test_engine_execution.py`, `examples/deterministic_data_pipeline.py` | PASS |
 | R03 | Persistent execution state | 3 | `src/agentruntime/persistence/database.py`, `src/agentruntime/persistence/repositories.py`, `src/agentruntime/persistence/ownership.py`, `src/agentruntime/persistence/migrations/` | `tests/integration/test_sqlite_persistence.py`, `examples/deterministic_data_pipeline.py` | PASS |
 | R04 | Atomic state and event persistence | 3 | `src/agentruntime/persistence/event_store.py`, `src/agentruntime/persistence/checkpoints.py`, `src/agentruntime/persistence/repositories.py`, `src/agentruntime/core/scheduler.py` | `tests/integration/test_sqlite_persistence.py` | PASS |
-| R05 | Crash recovery | 4 | Pending | Pending | NOT STARTED |
+| R05 | Crash recovery | 4 | `src/agentruntime/core/reconstruction.py`, `src/agentruntime/reliability/recovery.py`, `src/agentruntime/reliability/reconciliation.py`, `src/agentruntime/persistence/migrations/v002_recovery.py`, `src/agentruntime/core/engine.py` | `tests/recovery/test_crash_recovery.py`, `examples/deterministic_data_pipeline.py` | PASS |
 | R06 | Bounded retries | 5 | Pending | Pending | NOT STARTED |
 | R07 | Duplicate-effect prevention | 5 | Pending | Pending | NOT STARTED |
 | R08 | Tool permissions | 6 | Pending | Pending | NOT STARTED |

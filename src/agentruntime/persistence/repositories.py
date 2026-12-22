@@ -498,8 +498,9 @@ class SQLitePersistence:
         workflow_version: WorkflowVersion,
         run_context: RunContext,
         step_executions: Mapping[str, StepExecution],
+        handler_manifest: tuple[Any, ...] = (),
     ) -> ExecutionEvent:
-        """Atomically persist a new run, its initial step rows, and ``run.created`` event."""
+        """Atomically persist a new run, step rows, handler manifest, and ``run.created``."""
         inputs_json = canonical_json(run_context.inputs)
         async with self.db.transaction() as conn:
             await conn.execute(
@@ -557,6 +558,33 @@ class SQLitePersistence:
                         step_exec.attempt_count,
                         step_exec.created_at.isoformat(),
                         step_exec.updated_at.isoformat(),
+                    ),
+                )
+            for entry in handler_manifest:
+                await conn.execute(
+                    """
+                    INSERT INTO run_handler_manifests (
+                        run_id,
+                        step_id,
+                        handler_kind,
+                        handler_name,
+                        handler_version,
+                        input_schema_hash,
+                        output_schema_hash,
+                        side_effect_category,
+                        created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        run_context.run_id,
+                        entry.step_id,
+                        entry.handler_kind,
+                        entry.handler_name,
+                        entry.handler_version,
+                        entry.input_schema_hash,
+                        entry.output_schema_hash,
+                        entry.side_effect_category.value,
+                        run_context.created_at.isoformat(),
                     ),
                 )
             self._invoke_hook(EventType.RUN_CREATED)
@@ -1033,3 +1061,305 @@ class SQLitePersistence:
             events=tuple(events),
             latest_checkpoint=latest_cp,
         )
+
+    async def get_handler_manifest(self, run_id: str) -> dict[str, Any]:
+        """Load persisted handler manifest entries keyed by ``step_id``."""
+        from agentruntime.models.tool import SideEffectCategory
+        from agentruntime.reliability.recovery import HandlerManifestEntry
+
+        rows = await self.db.fetch_all(
+            "SELECT * FROM run_handler_manifests WHERE run_id = ? ORDER BY step_id ASC",
+            (run_id,),
+        )
+        return {
+            str(row["step_id"]): HandlerManifestEntry(
+                step_id=str(row["step_id"]),
+                handler_kind=str(row["handler_kind"]),
+                handler_name=str(row["handler_name"]),
+                handler_version=str(row["handler_version"]),
+                input_schema_hash=str(row["input_schema_hash"]),
+                output_schema_hash=str(row["output_schema_hash"]),
+                side_effect_category=SideEffectCategory(str(row["side_effect_category"])),
+            )
+            for row in rows
+        }
+
+    async def record_recovery_event(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        event_type: EventType,
+        step_id: str | None = None,
+        attempt_id: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> ExecutionEvent:
+        """Persist a recovery lifecycle event and optional boundary checkpoint atomically."""
+        async with self.db.transaction() as conn:
+            event = await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=event_type,
+                step_id=step_id,
+                attempt_id=attempt_id,
+                payload=payload,
+            )
+            await self._maybe_checkpoint_in_tx(conn, run_id=run_id, event=event)
+            return event
+
+    async def reschedule_interrupted_step(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str,
+        attempt_id: str | None,
+        classification: str,
+        reason: str,
+        timestamp: datetime,
+    ) -> ExecutionEvent:
+        """Transition interrupted RUNNING step via WAITING_RETRY -> READY atomically."""
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT step_run_id, logical_operation_id, status FROM step_runs "
+                "WHERE run_id = ? AND step_id = ?",
+                (run_id, step_id),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(
+                    f"Step '{step_id}' not found for run '{run_id}'.",
+                    code="STEP_NOT_FOUND",
+                )
+            step_run_id = str(row["step_run_id"])
+            logical_op_id = str(row["logical_operation_id"])
+            cur_status = StepStatus(str(row["status"]))
+            waiting = transition_step(cur_status, StepStatus.WAITING_RETRY)
+            ready = transition_step(waiting, StepStatus.READY)
+
+            if attempt_id is not None:
+                await conn.execute(
+                    """
+                    UPDATE step_attempts
+                    SET status = ?, finished_at = ?, error_code = ?, error_message = ?
+                    WHERE attempt_id = ?
+                    """,
+                    (
+                        StepStatus.CANCELLED.value,
+                        timestamp.isoformat(),
+                        "INTERRUPTED",
+                        reason,
+                        attempt_id,
+                    ),
+                )
+            await conn.execute(
+                """
+                UPDATE step_runs
+                SET status = ?, next_retry_at = NULL, updated_at = ?
+                WHERE step_run_id = ?
+                """,
+                (ready.value, timestamp.isoformat(), step_run_id),
+            )
+            await conn.execute(
+                """
+                INSERT INTO recovery_decisions (
+                    decision_id, run_id, step_id, attempt_id,
+                    classification, action, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"rec_{uuid4().hex[:16]}",
+                    run_id,
+                    step_id,
+                    attempt_id,
+                    classification,
+                    "reschedule",
+                    reason,
+                    timestamp.isoformat(),
+                ),
+            )
+            return await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.STEP_RESCHEDULED,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                attempt_id=attempt_id,
+                logical_operation_id=logical_op_id,
+                payload={"classification": classification, "reason": reason},
+                timestamp=timestamp,
+            )
+
+    async def reconcile_step_succeeded(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str,
+        attempt_id: str | None,
+        output: Mapping[str, Any],
+        reason: str,
+    ) -> ExecutionEvent:
+        """Mark an interrupted step SUCCEEDED from authoritative external evidence."""
+        now = utc_now()
+        output_json = canonical_json(dict(output))
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT step_run_id, logical_operation_id, status FROM step_runs "
+                "WHERE run_id = ? AND step_id = ?",
+                (run_id, step_id),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(
+                    f"Step '{step_id}' not found for run '{run_id}'.",
+                    code="STEP_NOT_FOUND",
+                )
+            step_run_id = str(row["step_run_id"])
+            logical_op_id = str(row["logical_operation_id"])
+            new_status = transition_step(StepStatus(str(row["status"])), StepStatus.SUCCEEDED)
+            output_ref = f"sqlite:step_runs:{step_run_id}"
+
+            await conn.execute(
+                """
+                UPDATE step_runs
+                SET status = ?, output_json = ?, output_ref = ?, updated_at = ?
+                WHERE step_run_id = ?
+                """,
+                (new_status.value, output_json, output_ref, now.isoformat(), step_run_id),
+            )
+            if attempt_id is not None:
+                await conn.execute(
+                    """
+                    UPDATE step_attempts
+                    SET status = ?, finished_at = ?, outcome_json = ?
+                    WHERE attempt_id = ?
+                    """,
+                    (
+                        StepStatus.SUCCEEDED.value,
+                        now.isoformat(),
+                        canonical_json({"reconciled": True, "reason": reason}),
+                        attempt_id,
+                    ),
+                )
+            await conn.execute(
+                """
+                INSERT INTO recovery_decisions (
+                    decision_id, run_id, step_id, attempt_id,
+                    classification, action, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"rec_{uuid4().hex[:16]}",
+                    run_id,
+                    step_id,
+                    attempt_id,
+                    "reconcilable",
+                    "reconciled_succeeded",
+                    reason,
+                    now.isoformat(),
+                ),
+            )
+            event = await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.RECONCILIATION_COMPLETED,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                attempt_id=attempt_id,
+                logical_operation_id=logical_op_id,
+                payload={"outcome": "succeeded", "reason": reason},
+                timestamp=now,
+            )
+            await self._maybe_checkpoint_in_tx(conn, run_id=run_id, event=event)
+            return event
+
+    async def mark_step_unknown_outcome(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str,
+        attempt_id: str | None,
+        classification: str,
+        reason: str,
+    ) -> ExecutionEvent:
+        """Persist UNKNOWN_OUTCOME for an ambiguous interrupted external operation."""
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT step_run_id, logical_operation_id, status FROM step_runs "
+                "WHERE run_id = ? AND step_id = ?",
+                (run_id, step_id),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(
+                    f"Step '{step_id}' not found for run '{run_id}'.",
+                    code="STEP_NOT_FOUND",
+                )
+            step_run_id = str(row["step_run_id"])
+            logical_op_id = str(row["logical_operation_id"])
+            new_status = transition_step(StepStatus(str(row["status"])), StepStatus.UNKNOWN_OUTCOME)
+
+            await conn.execute(
+                """
+                UPDATE step_runs
+                SET status = ?, error_code = ?, error_message = ?, updated_at = ?
+                WHERE step_run_id = ?
+                """,
+                (new_status.value, "UNKNOWN_OUTCOME", reason, now.isoformat(), step_run_id),
+            )
+            if attempt_id is not None:
+                await conn.execute(
+                    """
+                    UPDATE step_attempts
+                    SET status = ?, finished_at = ?, error_code = ?, error_message = ?
+                    WHERE attempt_id = ?
+                    """,
+                    (
+                        StepStatus.UNKNOWN_OUTCOME.value,
+                        now.isoformat(),
+                        "UNKNOWN_OUTCOME",
+                        reason,
+                        attempt_id,
+                    ),
+                )
+            await conn.execute(
+                """
+                INSERT INTO recovery_decisions (
+                    decision_id, run_id, step_id, attempt_id,
+                    classification, action, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"rec_{uuid4().hex[:16]}",
+                    run_id,
+                    step_id,
+                    attempt_id,
+                    classification,
+                    "unknown_outcome",
+                    reason,
+                    now.isoformat(),
+                ),
+            )
+            event = await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.STEP_OUTCOME_UNKNOWN,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                attempt_id=attempt_id,
+                logical_operation_id=logical_op_id,
+                payload={"classification": classification, "reason": reason},
+                timestamp=now,
+            )
+            await self._maybe_checkpoint_in_tx(conn, run_id=run_id, event=event)
+            return event

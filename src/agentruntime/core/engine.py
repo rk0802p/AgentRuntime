@@ -11,26 +11,29 @@ from agentruntime.core.workflow import (
     validate_workflow_registrations,
     validate_workflow_structure,
 )
-from agentruntime.exceptions import AgentRuntimeError, WorkflowValidationError
+from agentruntime.exceptions import AgentRuntimeError, RecoveryError, WorkflowValidationError
+from agentruntime.models.execution import TERMINAL_RUN_STATUSES
 from agentruntime.models.workflow import StepType, WorkflowDefinition
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
 
 if TYPE_CHECKING:
-    from agentruntime.persistence.repositories import SQLitePersistence
+    from agentruntime.persistence.repositories import RunInspection, SQLitePersistence
+    from agentruntime.reliability.reconciliation import ReconciliationAdapter
+    from agentruntime.reliability.recovery import RecoveryReport
 
 
 class ExecutionEngine:
     """Runs validated deterministic DAG workflows using trusted local registries.
 
     When ``persistence`` is supplied, SQLite is the authoritative record for
-    workflow versions, run state, steps, attempts, events, and checkpoints.
-    When omitted, execution state remains strictly in-memory.
+    workflow versions, run state, steps, attempts, handler manifests, events,
+    and checkpoints. When omitted, execution state remains strictly in-memory.
 
-    Limitations in Stage 3:
-    - Crash recovery / automatic resume is not implemented until Stage 4.
+    Limitations in Stage 4:
+    - Full retry backoff middleware and idempotency ledgers arrive in Stage 5.
     - Supports one active execution per engine instance at a time.
     - Agent steps (``StepType.AGENT``) are rejected prior to execution (Stage 7).
-    - Automatic retries, approvals, policies, and MCP tools are not yet implemented.
+    - Approvals, policies, and MCP tools are not yet implemented.
     """
 
     def __init__(
@@ -40,6 +43,7 @@ class ExecutionEngine:
         tool_registry: ToolRegistry | None = None,
         max_concurrency: int = 4,
         persistence: SQLitePersistence | None = None,
+        reconcilers: Mapping[str, ReconciliationAdapter] | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -47,6 +51,7 @@ class ExecutionEngine:
         self.tools = tool_registry if tool_registry is not None else ToolRegistry()
         self.max_concurrency = max_concurrency
         self.persistence = persistence
+        self._reconcilers: dict[str, ReconciliationAdapter] = dict(reconcilers or {})
         self._active = False
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
@@ -55,7 +60,7 @@ class ExecutionEngine:
         for step in workflow.steps:
             if step.type is StepType.AGENT:
                 raise WorkflowValidationError(
-                    f"Step '{step.id}' uses unsupported step type 'agent' in Stage 3.",
+                    f"Step '{step.id}' uses unsupported step type 'agent' in Stage 4.",
                     code="UNSUPPORTED_STEP_TYPE",
                     details={"step_id": step.id, "step_type": step.type.value},
                 )
@@ -66,6 +71,96 @@ class ExecutionEngine:
             registered_providers=frozenset(),
         )
         return topo_order
+
+    def _require_persistence(self) -> SQLitePersistence:
+        if self.persistence is None:
+            raise RecoveryError(
+                "This operation requires an ExecutionEngine configured with SQLitePersistence.",
+                code="PERSISTENCE_REQUIRED",
+            )
+        return self.persistence
+
+    async def inspect_run(self, run_id: str) -> RunInspection:
+        """Read-only inspection of a persisted run without executing handlers."""
+        return await self._require_persistence().inspect_run(run_id)
+
+    async def list_interrupted_runs(self) -> list[str]:
+        """Discover non-terminal runs that require explicit inspection or recovery."""
+        from agentruntime.reliability.recovery import RecoveryManager
+
+        persistence = self._require_persistence()
+        manager = RecoveryManager(
+            persistence,
+            functions=self.functions,
+            tools=self.tools,
+            reconcilers=self._reconcilers,
+        )
+        return await manager.list_interrupted_runs()
+
+    async def recover(self, run_id: str) -> RecoveryReport:
+        """Validate, classify, reconcile (where supported), and prepare ``run_id`` for resume."""
+        from agentruntime.reliability.recovery import RecoveryManager
+
+        persistence = self._require_persistence()
+        manager = RecoveryManager(
+            persistence,
+            functions=self.functions,
+            tools=self.tools,
+            reconcilers=self._reconcilers,
+        )
+        report, _reconstructed = await manager.recover(run_id)
+        return report
+
+    async def resume(
+        self,
+        run_id: str,
+        *,
+        max_concurrency: int | None = None,
+    ) -> ExecutionResult:
+        """Recover and resume eligible remaining steps for ``run_id``."""
+        from agentruntime.reliability.recovery import RecoveryManager
+
+        if self._active:
+            raise AgentRuntimeError(
+                "This ExecutionEngine instance is already executing a workflow.",
+                code="ENGINE_BUSY",
+            )
+        persistence = self._require_persistence()
+        limit = self.max_concurrency if max_concurrency is None else max_concurrency
+        if limit < 1:
+            raise ValueError("max_concurrency must be >= 1.")
+
+        self._active = True
+        try:
+            manager = RecoveryManager(
+                persistence,
+                functions=self.functions,
+                tools=self.tools,
+                reconcilers=self._reconcilers,
+            )
+            report, reconstructed = await manager.recover(run_id)
+            if report.previous_status in TERMINAL_RUN_STATUSES:
+                raise RecoveryError(
+                    f"Run '{run_id}' is already in terminal status "
+                    f"'{report.previous_status.value}' and cannot be resumed.",
+                    code="RUN_ALREADY_TERMINAL",
+                )
+            if not report.can_resume:
+                raise RecoveryError(
+                    f"Run '{run_id}' cannot be safely resumed; blocked steps: "
+                    f"{list(report.blocked_unknown_steps)}.",
+                    code="RECOVERY_BLOCKED",
+                    details={"unknown_steps": list(report.blocked_unknown_steps)},
+                )
+            scheduler = DAGScheduler(
+                function_registry=self.functions,
+                tool_registry=self.tools,
+                max_concurrency=limit,
+                persistence=persistence,
+            )
+            return await scheduler.execute(reconstructed.context, resuming=True)
+        finally:
+            self._active = False
 
     async def run(
         self,
@@ -90,7 +185,14 @@ class ExecutionEngine:
         self._active = True
         try:
             if self.persistence is not None:
+                from agentruntime.reliability.recovery import build_handler_manifest
+
                 wf_version = await self.persistence.workflows.register(workflow)
+                manifest = build_handler_manifest(
+                    workflow,
+                    functions=self.functions,
+                    tools=self.tools,
+                )
                 ctx = InMemoryRunContext(
                     workflow=workflow,
                     workflow_version_id=wf_version.id,
@@ -102,6 +204,7 @@ class ExecutionEngine:
                     workflow_version=wf_version,
                     run_context=ctx.run_context,
                     step_executions=ctx.step_executions,
+                    handler_manifest=manifest,
                 )
                 ctx.record_committed_event(created_event)
             else:

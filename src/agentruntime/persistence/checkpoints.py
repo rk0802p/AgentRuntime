@@ -29,13 +29,16 @@ from agentruntime.persistence.database import SQLiteDatabase
 CHECKPOINT_EVENT_TYPES: frozenset[EventType] = frozenset(
     {
         EventType.RUN_STARTED,
+        EventType.RUN_WAITING_RECONCILIATION,
         EventType.STEP_COMPLETED,
         EventType.STEP_FAILED,
         EventType.STEP_SKIPPED,
         EventType.STEP_CANCELLED,
+        EventType.STEP_OUTCOME_UNKNOWN,
         EventType.RUN_COMPLETED,
         EventType.RUN_FAILED,
         EventType.RUN_CANCELLED,
+        EventType.RECOVERY_COMPLETED,
     }
 )
 

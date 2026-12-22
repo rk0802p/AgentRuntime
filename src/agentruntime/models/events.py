@@ -52,7 +52,15 @@ class EventType(StrEnum):
     APPROVAL_DECIDED = "approval.decided"
 
     RETRY_SCHEDULED = "retry.scheduled"
+    RECOVERY_REQUESTED = "recovery.requested"
+    INTERRUPTED_RUN_DETECTED = "recovery.interrupted_run_detected"
     RECOVERY_STARTED = "recovery.started"
+    CHECKPOINT_VALIDATED = "recovery.checkpoint_validated"
+    STEP_RETAINED = "recovery.step_retained"
+    ATTEMPT_CLASSIFIED = "recovery.attempt_classified"
+    STEP_RESCHEDULED = "recovery.step_rescheduled"
+    RECONCILIATION_COMPLETED = "recovery.reconciliation_completed"
+    RECOVERY_BLOCKED = "recovery.blocked"
     RECOVERY_COMPLETED = "recovery.completed"
     CHECKPOINT_CREATED = "checkpoint.created"
 

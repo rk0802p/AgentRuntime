@@ -17,7 +17,7 @@
 - [x] **Stage 1** — Domain models and execution contracts
 - [x] **Stage 2** — Deterministic execution engine
 - [x] **Stage 3** — Durable persistence and transactional event store
-- [ ] **Stage 4** — Crash recovery and resumable execution
+- [x] **Stage 4** — Crash recovery and resumable execution
 - [ ] **Stage 5** — Reliability middleware, deadlines, and idempotency
 - [ ] **Stage 6** — Tool security and human-in-the-loop approvals
 - [ ] **Stage 7** — LLM provider abstraction and bounded agent execution

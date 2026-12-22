@@ -121,6 +121,17 @@ AgentRuntime therefore **does not claim universal exactly-once external executio
 - **No automatic resume in Stage 3:** Reopening a database containing an interrupted `RUNNING` run exposes its persisted state and open attempt records read-only without re-executing handlers.
 - **Registry version caveat:** Workflow definition hashes identify declared configurations only; verifying registered Python handler implementations across restarts remains a limitation documented for future recovery work.
 
+## Stage 4 Crash Recovery & Resume Semantics
+
+- **Authoritative reconstruction:** Checkpoints are validated as recovery aids, but `reconstruct_run_context()` always builds current state from committed `runs`, `step_runs`, `step_attempts`, and `execution_events` rows so an older checkpoint never overwrites newer state.
+- **Handler manifest verification:** Each persistent run records declared handler names, versions, Pydantic schema hashes, and trusted `SideEffectCategory` values in `run_handler_manifests`. Any missing handler or manifest mismatch blocks recovery (`RECOVERY_BLOCKED`).
+- **Conservative classification of interrupted `RUNNING` steps:**
+  - `SUCCEEDED`: Retained; never re-executed; output passed downstream.
+  - `PURE` / `READ_ONLY`: Previous attempt marked `CANCELLED` (`INTERRUPTED`), step transitions `RUNNING -> WAITING_RETRY -> READY`, and a fresh recovery attempt runs preserving `logical_operation_id`.
+  - `RECONCILABLE` with trusted `ReconciliationAdapter`: Queried by `logical_operation_id`; confirmed `APPLIED` transitions to `SUCCEEDED` without re-execution; confirmed `NOT_APPLIED` reschedules safely; ambiguous stays `UNKNOWN_OUTCOME`.
+  - `NON_IDEMPOTENT` / unclassified / unreconciled: Transitions to `UNKNOWN_OUTCOME`, run transitions to `WAITING_RECONCILIATION`, and resume is refused.
+- **No automatic resume of terminal runs:** `SUCCEEDED`, `FAILED`, and `CANCELLED` runs raise `RUN_ALREADY_TERMINAL` on `resume()`.
+
 ## Core Non-Negotiable Invariants
 
 1. No step runs before its dependencies are resolved.

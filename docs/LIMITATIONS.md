@@ -2,19 +2,20 @@
 
 This document records deliberate boundaries and known limitations honestly.
 
-## Current Stage (Stage 3)
+## Current Stage (Stage 4)
 
-- Implemented: SQLite persistence (`aiosqlite`, `WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`), ordered schema migrations (`v001_initial`), cross-platform OS file lock (`DatabaseOwnerLock`), typed repositories, atomic state+event+checkpoint commits, checksum-verified checkpoints, read-only fresh-process inspection, and SQLite integrity checks.
-- Stage 3 limitations:
-  - **No crash recovery / resume yet:** Reopening an interrupted run exposes its persisted state without automatically restarting or reconciling in-flight steps (Stage 4).
-  - **No automatic retries, idempotency ledger, policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.**
-  - **Append-only event store is not tamper-proof:** Application code and SQLite constraints enforce monotonic sequences and reject duplicates, but someone with direct write access to the SQLite file can alter rows.
-  - **File locking boundaries:** OS locks (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) are reliable on local filesystems only; network filesystems (NFS, SMB) and symlink/hardlink path aliases may not guarantee exclusive cross-host locking.
-  - One active workflow execution per `ExecutionEngine` instance (`ENGINE_BUSY` on concurrent call).
+- Implemented: Crash recovery and resumable execution over SQLite (`v002_recovery` handler manifests & recovery decisions, authoritative state reconstruction, trusted reconciliation adapter protocol, explicit `inspect_run()` / `list_interrupted_runs()` / `recover()` / `resume()`, full recovery event trail, and C01–C14 subprocess recovery tests).
+- Stage 4 limitations:
+  - **No automatic retry backoff middleware or external idempotency ledger yet:** Those are scheduled for Stage 5.
+  - **Handler compatibility caveat:** Matching declared handler versions, side-effect categories, and Pydantic schema hashes prevents accidental mismatches across restarts, but does not cryptographically prove arbitrary Python function bodies are unchanged.
+  - **Finite test matrix:** Recovery correctness is demonstrated for the verified C01–C14 controlled test scenarios and does not claim universal 100% recovery across arbitrary external systems.
+  - **No policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.**
+  - Append-only event behavior is not tamper-proof against direct filesystem modification of the SQLite file.
+  - OS file locks are reliable on local filesystems only; network filesystems (NFS, SMB) and symlink/hardlink path aliases may not guarantee exclusive cross-host locking.
+  - One active workflow execution per `ExecutionEngine` instance (`ENGINE_BUSY`).
   - Agent steps (`StepType.AGENT`) are rejected prior to execution until Stage 7.
   - Cancelling an awaiting coroutine around `asyncio.to_thread` does not forcibly terminate a running synchronous handler thread.
   - YAML workflow loading is deferred to Stage 10.
-- Note: `WorkflowDefinition.definition_hash()` identifies the declared configuration only; it cannot verify that externally registered Python/tool/MCP handler code is unchanged.
 
 ## Architectural & v1 Limitations
 
