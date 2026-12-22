@@ -15,6 +15,11 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from agentruntime.core.context import InMemoryRunContext
+from agentruntime.core.schema_validation import (
+    SchemaValidationError,
+    compile_json_schema,
+    validate_json_value,
+)
 from agentruntime.exceptions import ApprovalError, BudgetError, PolicyError
 from agentruntime.models.approval import ApprovalStatus
 from agentruntime.models.common import canonical_json, deep_thaw, sha256_hex
@@ -76,43 +81,8 @@ def _validate_structured_output(
     value: dict[str, Any],
     schema: Mapping[str, Any],
 ) -> list[str]:
-    """Validate a dict output against a basic JSON-Schema subset (no dynamic code)."""
-    errors: list[str] = []
-    try:
-        canonical_json(value)
-    except (TypeError, ValueError) as exc:
-        return [f"Output is not canonical JSON: {exc}"]
-
-    required = schema.get("required")
-    if isinstance(required, (list, tuple)):
-        for key in required:
-            if isinstance(key, str) and key not in value:
-                errors.append(f"Missing required field '{key}'.")
-
-    properties = schema.get("properties")
-    if isinstance(properties, Mapping):
-        for prop_name, prop_schema in properties.items():
-            if prop_name not in value or not isinstance(prop_schema, Mapping):
-                continue
-            expected_type = prop_schema.get("type")
-            prop_val = value[prop_name]
-            if expected_type == "string" and not isinstance(prop_val, str):
-                errors.append(f"Field '{prop_name}' must be a string.")
-            elif expected_type == "integer" and (
-                not isinstance(prop_val, int) or isinstance(prop_val, bool)
-            ):
-                errors.append(f"Field '{prop_name}' must be an integer.")
-            elif expected_type == "number" and (
-                not isinstance(prop_val, (int, float)) or isinstance(prop_val, bool)
-            ):
-                errors.append(f"Field '{prop_name}' must be a number.")
-            elif expected_type == "boolean" and not isinstance(prop_val, bool):
-                errors.append(f"Field '{prop_name}' must be a boolean.")
-            elif expected_type == "object" and not isinstance(prop_val, dict):
-                errors.append(f"Field '{prop_name}' must be an object.")
-            elif expected_type == "array" and not isinstance(prop_val, list):
-                errors.append(f"Field '{prop_name}' must be an array.")
-    return errors
+    """Validate a dict output using bounded, offline-safe JSON Schema validation."""
+    return validate_json_value(value, schema)
 
 
 def _build_tool_schema_refs(
@@ -292,6 +262,15 @@ class AgentLoopRunner:
         output_schema: Mapping[str, Any] | None = (
             output_schema_raw if isinstance(output_schema_raw, Mapping) else None
         )
+        if output_schema is not None:
+            try:
+                compile_json_schema(output_schema)
+            except SchemaValidationError as exc:
+                raise HandlerExecutionError(
+                    exc.message,
+                    code=exc.code,
+                    details=exc.details,
+                ) from exc
         limits = self._resolve_budget_limits(ctx, arguments)
         tool_schemas = _build_tool_schema_refs(step, self._tools)
         initial_messages = self._build_initial_messages(arguments)
@@ -552,6 +531,16 @@ class AgentLoopRunner:
                 raw_out = await coro
             validate_result_size(raw_out, max_bytes=max_result_bytes)
         except TimeoutError:
+            if self._persistence is not None:
+                is_safe = tool_entry.side_effect in {
+                    SideEffectCategory.PURE,
+                    SideEffectCategory.READ_ONLY,
+                }
+                await self._persistence.record_operation_outcome(
+                    logical_operation_id=logical_operation_id,
+                    dispatch_state="failed" if is_safe else "outcome_unknown",
+                    outcome_evidence={"error_code": "ATTEMPT_TIMEOUT"},
+                )
             return (
                 "failed",
                 None,
@@ -560,6 +549,22 @@ class AgentLoopRunner:
                 None,
             )
         except (HandlerExecutionError, PolicyError) as exc:
+            if self._persistence is not None:
+                pre_dispatch_codes = {
+                    "INVALID_INPUT_SCHEMA",
+                    "UNKNOWN_TOOL",
+                    "POLICY_DENIED",
+                    "SCHEMA_VALIDATION_ERROR",
+                }
+                is_safe = exc.code in pre_dispatch_codes or tool_entry.side_effect in {
+                    SideEffectCategory.PURE,
+                    SideEffectCategory.READ_ONLY,
+                }
+                await self._persistence.record_operation_outcome(
+                    logical_operation_id=logical_operation_id,
+                    dispatch_state="failed" if is_safe else "outcome_unknown",
+                    outcome_evidence={"error_code": exc.code},
+                )
             return (
                 "failed",
                 None,

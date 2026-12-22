@@ -77,18 +77,22 @@ AgentRuntime is a local-first durable execution engine structured around a clean
 - `replay/` reads recorded events/payloads and never imports or invokes live providers or tool handlers.
 - `cli/` and `api/` are thin clients over the shared application service.
 
-## Current Implemented Components (Stage 4)
+## Current Implemented Components (Stage 7 Closure)
 
 - `src/agentruntime/models/`: Immutable strict Pydantic v2 contracts with deep-frozen mappings (`MappingProxyType` / `tuple`), UTC timestamps, canonical JSON, and SHA-256 hashing.
 - `src/agentruntime/core/state_machine.py`: Pure explicit transition tables for `RunStatus`, `StepStatus`, and `ApprovalStatus`.
 - `src/agentruntime/core/workflow.py`: Pure structural DAG validation (Kahn's algorithm) separated from registry-dependent validation.
+- `src/agentruntime/core/schema_validation.py`: Bounded, offline-safe JSON Schema validation using `jsonschema` (Draft 2020-12 and Draft-07 only; blocks remote `$ref`/`$id`, rejects unsupported dialects/keywords and cycles, enforces size/depth/node limits).
+- `src/agentruntime/core/agent_loop.py`: Durable, bounded `StepType.AGENT` execution loop reusing `PolicyEvaluator`, `ApprovalService`, `operation_ledger`, and persisted workflow/session budgets.
 - `src/agentruntime/tools/registry.py`: Trusted local `FunctionRegistry` and `ToolRegistry` with explicit `SideEffectCategory`, input/output schema validation, and `asyncio.to_thread` offloading.
+- `src/agentruntime/providers/`: Provider-independent `ModelProvider` contract, `ProviderRegistry`, deterministic offline `MockModelProvider`, and optional `GeminiProvider` adapter.
+- `src/agentruntime/security/`: Default-deny `PolicyEvaluator`, content-fingerprinted `SecurityPolicy`, `ApprovalService`, and redaction utilities.
 - `src/agentruntime/core/context.py`: Isolated per-run `InMemoryRunContext` and immutable `ExecutionResult`.
-- `src/agentruntime/core/reconstruction.py`: Authoritative state reconstruction from committed SQLite rows (validating hash, checkpoint checksum, event sequences, dependencies, and outputs).
-- `src/agentruntime/reliability/`: `RecoveryManager`, handler manifest creation/verification, and `ReconciliationAdapter` contracts.
-- `src/agentruntime/core/scheduler.py`: Dependency-aware `DAGScheduler` supporting both initial execution and safe resume (`resuming=True`) without repeating completed steps.
-- `src/agentruntime/core/engine.py`: `ExecutionEngine` exposing `run()`, `inspect_run()`, `list_interrupted_runs()`, `recover()`, and `resume()`.
-- `src/agentruntime/persistence/`: `SQLiteDatabase`, `DatabaseOwnerLock`, ordered `migrations/` (`v001_initial`, `v002_recovery`), `SQLiteEventStore`, `SQLiteCheckpointStore`, and typed repositories (`SQLitePersistence`).
+- `src/agentruntime/core/reconstruction.py`: Authoritative state reconstruction from committed SQLite rows.
+- `src/agentruntime/reliability/`: `RecoveryManager`, handler manifest creation/verification, `ReconciliationAdapter` contracts, retry/deadline middleware, and budget limits.
+- `src/agentruntime/core/scheduler.py`: Dependency-aware `DAGScheduler` supporting both initial execution and safe resume.
+- `src/agentruntime/core/engine.py`: `ExecutionEngine` exposing `run()`, `inspect_run()`, `list_interrupted_runs()`, `recover()`, `resume()`, and approval operator methods.
+- `src/agentruntime/persistence/`: `SQLiteDatabase`, `DatabaseOwnerLock`, ordered `migrations/` (`v001_initial` through `v005_agents`), `SQLiteEventStore`, `SQLiteCheckpointStore`, `AgentRepository`, and typed repositories (`SQLitePersistence`).
 
 ## Related Documents
 

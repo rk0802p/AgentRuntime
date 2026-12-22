@@ -148,3 +148,13 @@ AgentRuntime therefore **does not claim universal exactly-once external executio
 12. Runs cannot resume under a modified workflow definition hash.
 13. Persisted state and durable events remain consistent.
 14. Failures do not silently discard completed independent branches.
+
+## Durable Agent Execution Semantics (Stage 7 Closure)
+
+- **Runtime-owned loop:** Model providers propose text, structured output, or tool calls; `AgentLoopRunner` owns persistence, authorization, approval pausing, budgets, and termination.
+- **Committed decision and tool reuse:** On resume after a crash, committed `model_calls` (`status = 'succeeded'`) are loaded directly without re-calling the provider, and committed `agent_tool_requests` (`succeeded`, `failed`, `denied`, `cancelled`) are skipped without re-invoking the tool.
+- **Interrupted call accounting:** Model calls left in `dispatched` state at recovery are marked `interrupted`, and their `budget_reservations` entries remain consumed so interrupted calls still count against the persisted workflow allowance.
+- **Shared workflow budgets:** All `StepType.AGENT` sessions within a workflow run reserve from the single `workflow_budgets` row keyed by `run_id`.
+- **Operation ledger outcome tracking:** Tool timeouts or ambiguous post-dispatch failures in the agent loop record `outcome_unknown` for side-effecting tools and `failed` for `PURE`/`READ_ONLY` or pre-dispatch validation errors.
+- **Bounded JSON Schema validation:** Structured agent outputs and external schemas validate exclusively against Draft 2020-12 or Draft-07 using `jsonschema` with remote `$ref`/`$id` blocked, local `#/` references depth- and cycle-checked, unsupported keywords rejected, and size/depth/node limits enforced.
+- **Policy fingerprint fail-closed:** Approvals bind to the content-fingerprinted `policy_version` (`<policy_id>:<version>:<sha256>`). Resuming under a changed policy version or rule fingerprint never reuses an earlier approval and fails closed to a fresh `WAITING_APPROVAL` request.
