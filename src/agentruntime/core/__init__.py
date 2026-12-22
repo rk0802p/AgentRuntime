@@ -1,5 +1,8 @@
-"""Core execution contracts and pure validation logic."""
+"""Core execution contracts, pure validation logic, and deterministic engine."""
 
+from agentruntime.core.context import ExecutionResult, InMemoryRunContext, StepErrorRecord
+from agentruntime.core.engine import ExecutionEngine
+from agentruntime.core.scheduler import DAGScheduler
 from agentruntime.core.state_machine import (
     ALLOWED_APPROVAL_TRANSITIONS,
     ALLOWED_RUN_TRANSITIONS,
@@ -20,6 +23,11 @@ __all__ = [
     "ALLOWED_APPROVAL_TRANSITIONS",
     "ALLOWED_RUN_TRANSITIONS",
     "ALLOWED_STEP_TRANSITIONS",
+    "DAGScheduler",
+    "ExecutionEngine",
+    "ExecutionResult",
+    "InMemoryRunContext",
+    "StepErrorRecord",
     "can_transition_approval",
     "can_transition_run",
     "can_transition_step",

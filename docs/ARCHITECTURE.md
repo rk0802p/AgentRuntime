@@ -77,6 +77,16 @@ AgentRuntime is a local-first durable execution engine structured around a clean
 - `replay/` reads recorded events/payloads and never imports or invokes live providers or tool handlers.
 - `cli/` and `api/` are thin clients over the shared application service.
 
+## Current Implemented Components (Stage 2)
+
+- `src/agentruntime/models/`: Immutable strict Pydantic v2 contracts with deep-frozen mappings (`MappingProxyType` / `tuple`), UTC timestamps, canonical JSON, and SHA-256 hashing.
+- `src/agentruntime/core/state_machine.py`: Pure explicit transition tables for `RunStatus`, `StepStatus`, and `ApprovalStatus`.
+- `src/agentruntime/core/workflow.py`: Pure structural DAG validation (Kahn's algorithm) separated from registry-dependent validation.
+- `src/agentruntime/tools/registry.py`: Trusted local `FunctionRegistry` and `ToolRegistry` with input/output schema validation and `asyncio.to_thread` offloading for sync handlers.
+- `src/agentruntime/core/context.py`: Isolated per-run `InMemoryRunContext` and immutable `ExecutionResult` (in-memory only; not yet durable).
+- `src/agentruntime/core/scheduler.py`: Dependency-aware `DAGScheduler` with bounded `asyncio` concurrency, event-driven completion (`asyncio.wait(FIRST_COMPLETED)`), and failure propagation.
+- `src/agentruntime/core/engine.py`: `ExecutionEngine` enforcing one active run per engine instance, upfront validation, and zero cross-run state leakage.
+
 ## Related Documents
 
 - [Execution Semantics](EXECUTION_SEMANTICS.md)

@@ -2,10 +2,16 @@
 
 This document records deliberate boundaries and known limitations honestly.
 
-## Current Stage (Stage 1)
+## Current Stage (Stage 2)
 
-- Implemented: domain exceptions, immutable strict Pydantic contracts (`WorkflowDefinition`, `WorkflowVersion`, `StepDefinition`, `StepDependency`, `OutputRef`, `RuntimeConfig`, `RetryPolicy`, `ExecutionBudget`, `RunContext`, `StepExecution`, `StepAttempt`, `Checkpoint`, `ExecutionEvent`, `ToolDefinition`, `ToolInvocation`, `ToolResult`, `ApprovalRequest`, `ModelRequest`, `ModelResponse`, `TokenUsage`), explicit pure state machines, structural DAG validation, separate registry validation, and canonical JSON/SHA-256 hashing.
-- Not yet implemented: scheduler, SQLite persistence, crash recovery, retry middleware, policy engine, LLM providers, MCP integration, observability/replay, SDK/CLI/API, and YAML workflow loading (deferred to Stage 10).
+- Implemented: trusted local `FunctionRegistry` and `ToolRegistry` (sync via `asyncio.to_thread`, async directly, schema validation), isolated `InMemoryRunContext`, dependency-aware `DAGScheduler` with bounded `asyncio` concurrency, failure propagation preserving independent branches, in-memory monotonic events, and offline data pipeline example.
+- Stage 2 limitations:
+  - Execution state and events are **strictly in-memory** (no SQLite persistence, checkpoints, or crash recovery yet).
+  - No automatic retries, policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.
+  - One active workflow execution per `ExecutionEngine` instance (`ENGINE_BUSY` on concurrent call).
+  - Agent steps (`StepType.AGENT`) are rejected prior to execution until Stage 7.
+  - Cancelling an awaiting coroutine around `asyncio.to_thread` does not forcibly terminate a running synchronous handler thread.
+  - YAML workflow loading is deferred to Stage 10.
 - Note: `WorkflowDefinition.definition_hash()` identifies the declared configuration only; it cannot verify that externally registered Python/tool/MCP handler code is unchanged.
 
 ## Architectural & v1 Limitations

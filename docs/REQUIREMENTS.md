@@ -5,7 +5,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | ID | Requirement | Stage | Implementation | Verification | Status |
 |----|-------------|-------|----------------|--------------|--------|
 | R01 | Typed workflow validation | 1 | `src/agentruntime/models/workflow.py`, `src/agentruntime/core/workflow.py`, `src/agentruntime/core/state_machine.py` | `tests/unit/test_workflow_models.py`, `tests/unit/test_workflow_validation.py`, `tests/unit/test_state_machine.py`, `tests/unit/test_execution_contracts.py` | PASS |
-| R02 | Dependency-aware scheduling | 2 | Pending | Pending | NOT STARTED |
+| R02 | Dependency-aware scheduling | 2 | `src/agentruntime/tools/registry.py`, `src/agentruntime/core/context.py`, `src/agentruntime/core/scheduler.py`, `src/agentruntime/core/engine.py` | `tests/unit/test_engine_execution.py`, `examples/deterministic_data_pipeline.py` | PASS |
 | R03 | Persistent execution state | 3 | Pending | Pending | NOT STARTED |
 | R04 | Atomic state and event persistence | 3 | Pending | Pending | NOT STARTED |
 | R05 | Crash recovery | 4 | Pending | Pending | NOT STARTED |

@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 1 — Domain models and execution contracts
-- Overall progress: 2 / 14 mandatory stages verified (Stages 0, 1)
+- Current stage: Stage 2 — Deterministic execution engine
+- Overall progress: 3 / 14 mandatory stages verified (Stages 0, 1, 2)
 - Current branch: `development/agent-runtime`
-- Last verified commit: `142d1fa` (Stage 0); Stage 1 checkpoint pending commit hash
+- Last verified commit: `924a7fc` (Stage 1 retrospective fix); Stage 2 checkpoint pending commit hash
 - Last verification date: 2026-12-23
 
 ## Completed stages
@@ -13,52 +13,47 @@
 | Stage | Status | Commit | Verification |
 |-------|--------|--------|--------------|
 | 0 | PASS | `142d1fa` | `uv sync --locked`, `pytest` (1 passed), `ruff check`, `ruff format --check`, `mypy --strict` |
-| 1 | PASS | Pending | `pytest` (242 passed), `ruff check`, `ruff format --check`, `mypy --strict` (13 source files) |
+| 1 | PASS | `2c1ec98` (+ fix `924a7fc`) | `pytest` (244 passed), `ruff check`, `ruff format --check`, `mypy --strict` (13 source files) |
+| 2 | PASS | Pending | `pytest` (257 passed), `ruff check`, `ruff format --check`, `mypy --strict` (18 source files), example verified |
 
 ## Current implementation
 
 - Completed capabilities:
-  - Stage 0 foundation, `uv` lockfile (Python 3.11.9), tooling, and initial architecture docs.
-  - Structured exception hierarchy in `src/agentruntime/exceptions.py`.
-  - Canonical JSON serializer, SHA-256 hashing helper, UTC timestamp validator, and `FrozenContract` base model in `src/agentruntime/models/common.py`.
-  - Workflow contracts (`WorkflowDefinition` with strict JSON loader, `WorkflowVersion`, `StepDefinition`, `StepDependency`, `OutputRef`, `RuntimeConfig`, `RetryPolicy`, `ExecutionBudget`).
-  - Execution contracts (`RunStatus`, `StepStatus`, `RunContext`, `StepExecution`, `StepAttempt`, `Checkpoint` with checksum verification).
-  - Tool, approval, event, and model contracts (`SideEffectCategory`, `ToolDefinition`, `ToolInvocation`, `ToolResult`, `ApprovalStatus`, `ApprovalRequest`, `EventType`, `ExecutionEvent`, `ModelRequest`, `ModelResponse`, `TokenUsage` with explicit `known=False`, `ToolCallRequest`).
-  - Explicit pure state machines (`ALLOWED_RUN_TRANSITIONS`, `ALLOWED_STEP_TRANSITIONS`, `ALLOWED_APPROVAL_TRANSITIONS`, `transition_run`, `transition_step`, `transition_approval`).
-  - Pure structural DAG validator (`validate_workflow_structure` using Kahn's algorithm) separated from registry-dependent validation (`validate_workflow_registrations`).
+  - Stage 0 foundation, `uv` lockfile (Python 3.11.9), tooling, and architecture docs.
+  - Stage 1 immutable strict Pydantic contracts with deep-frozen mappings, duplicate JSON key rejection, strict type validation, pure state machines, structural DAG validator, registry validator, and canonical SHA-256 hashing.
+  - Stage 2 trusted local `FunctionRegistry` and `ToolRegistry` (sync via `asyncio.to_thread`, async directly, optional Pydantic input/output schema validation).
+  - Stage 2 isolated `InMemoryRunContext` and immutable `ExecutionResult` with deep-frozen outputs and monotonic correlated in-memory events.
+  - Stage 2 dependency-aware `DAGScheduler` (bounded `asyncio` concurrency, event-driven completion via `asyncio.wait(FIRST_COMPLETED)`, single-claim guard, failure/skip propagation preserving independent branches, clean shutdown handling).
+  - Stage 2 `ExecutionEngine` enforcing one active run per instance and rejecting `StepType.AGENT` upfront.
+  - Offline deterministic reference example: `examples/deterministic_data_pipeline.py` (happy + failing variant).
 - Partially implemented capabilities: None.
-- Missing capabilities: Stages 2–14 (scheduler, SQLite persistence, recovery, reliability, security, providers/agent loop, MCP, observability/replay, SDK/CLI/API, YAML loading, examples, fault injection/benchmarks, release, optional dashboard).
+- Missing capabilities: Stages 3–14 (SQLite persistence, recovery, retries/idempotency, security/approvals, LLM providers/agent loop, MCP, observability/replay, SDK/CLI/API, YAML, fault injection/benchmarks, release, optional dashboard).
 
 ## Verification results
 
-- Unit tests: 242 passed, 0 failed, 0 skipped (`uv run pytest -q`, 1.48s)
-- Integration tests: Not yet applicable (Stage 2+)
+- Unit + Integration tests: 257 passed, 0 failed, 0 skipped (`uv run pytest -q`, 0.63s)
 - Recovery tests: Not yet applicable (Stage 4+)
 - Security tests: Not yet applicable (Stage 6+)
-- Lint: `uv run ruff check .` — All checks passed (after formatting 2 test files)
-- Format: `uv run ruff format --check .` — All files formatted
-- Type checking: `uv run mypy src/agentruntime` — Success: no issues found in 13 source files
-- Coverage: Not yet configured
+- Lint: `uv run ruff check .` — All checks passed
+- Format: `uv run ruff format --check .` — 36 files already formatted
+- Type checking: `uv run mypy src/agentruntime` — Success: no issues found in 18 source files
+- Example: `uv run python examples/deterministic_data_pipeline.py` — both happy and failure paths succeeded as expected
 
 ## Known issues
 
-- None for Stage 1.
-- Note: `WorkflowDefinition.definition_hash()` covers the declared definition only; it does not attest to the immutability of external handler implementations.
+- None for Stage 2.
+- All execution state and events are strictly in-memory until Stage 3.
+- Cancelling `asyncio.to_thread` does not forcibly interrupt a running Python thread.
 
-## Architecture decisions
+## Preliminary in-memory performance observations
 
-- ADR-0001 retained.
-- Stage 1 decisions confirmed: JSON + strict Pydantic for workflow definitions; YAML deferred to Stage 10; structural DAG validation separated from handler registry validation; `RunStatus.CANCELLING` distinct from `CANCELLED`; `TokenUsage.unknown()` uses `known=False` with `None` counts rather than zero; `WorkflowVersion` holds runtime-generated `id`/`created_at` outside `WorkflowDefinition`.
+Measured via Python `time.perf_counter()` and `tracemalloc` (20-step DAGs with async no-op handlers, Windows 11, Python 3.11.9, CPU-only):
+- `seq20 (max_concurrency=1)`: `42.54 ms`, `max_observed_concurrency=1`, `peak_traced_alloc=203.9 KiB`
+- `par20 (max_concurrency=4)`: `29.21 ms`, `max_observed_concurrency=4`, `peak_traced_alloc=372.6 KiB`
 
-## Hardware observations
-
-- OS: Windows 11 Home Single Language `10.0.26300`
-- CPU: AMD Ryzen 5 5625U (6 physical / 12 logical cores)
-- RAM: 7.34 GB total
-- Python: 3.11.9 (64-bit)
+*(Preliminary in-memory observations only; not final persistence or durability benchmarks.)*
 
 ## Next actions
 
-- Next required feature: Stage 2 — Deterministic execution engine (local function/tool registry, execution context, dependency-aware DAG scheduler, sequential & bounded async parallel execution, failure propagation, in-memory event recording).
-- Dependencies: Stage 1 complete and approved.
-- Acceptance criteria: Single/linear/diamond/parallel DAGs execute correctly, concurrency limit enforced, intermediate failures block dependents while preserving independent outputs, sync/async handlers handled cleanly without blocking the event loop.
+- Next required feature: Stage 3 — Durable persistence and transactional event store (`aiosqlite`, schema migrations, typed repositories, atomic state + event commits, checkpoints, single-executor cross-platform file lock, restart inspection).
+- Dependencies: Stage 2 complete and approved.

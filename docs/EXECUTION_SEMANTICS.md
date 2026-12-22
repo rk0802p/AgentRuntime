@@ -105,6 +105,14 @@ AgentRuntime therefore **does not claim universal exactly-once external executio
 - **Replay:** Reconstructs a historical run strictly from recorded events/payloads with zero live model or tool calls. Returns `REPLAY_UNAVAILABLE` when required payloads were not retained.
 - **Re-run:** Starts a brand-new run ID executing live steps against current providers/tools.
 
+## Stage 2 Deterministic In-Memory Execution Rules
+
+- **Input/output isolation:** Step outputs are deep-frozen (`MappingProxyType` / `tuple`) upon completion; downstream steps receive deep-copied mutable dicts so parallel branches cannot mutate each other's outputs or shared runtime state.
+- **Missing outputs:** Required upstream outputs declared in `depends_on[].required_output` or `input_refs` must exist; missing keys raise `MISSING_REQUIRED_OUTPUT` rather than silently passing `None`.
+- **Failure propagation:** A failed step blocks direct and transitive downstream steps, marking them `SKIPPED` with an explicit reason. Independent branches continue running and retain their outputs. A run fails if any step did not succeed.
+- **Cancellation of sync handlers:** Synchronous handlers run in worker threads via `asyncio.to_thread`. Cancelling the awaiting coroutine does **not** forcibly interrupt a running Python thread.
+- **Durability note:** Stage 2 events and execution state are strictly **in-memory** and are lost on process exit (SQLite persistence begins in Stage 3).
+
 ## Core Non-Negotiable Invariants
 
 1. No step runs before its dependencies are resolved.
