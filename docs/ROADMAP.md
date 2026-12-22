@@ -14,7 +14,7 @@
 ## Stage Checklist
 
 - [x] **Stage 0** — Repository initialization and technical specification
-- [ ] **Stage 1** — Domain models and execution contracts
+- [x] **Stage 1** — Domain models and execution contracts
 - [ ] **Stage 2** — Deterministic execution engine
 - [ ] **Stage 3** — Durable persistence and transactional event store
 - [ ] **Stage 4** — Crash recovery and resumable execution

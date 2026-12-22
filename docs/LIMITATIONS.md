@@ -2,10 +2,11 @@
 
 This document records deliberate boundaries and known limitations honestly.
 
-## Current Stage (Stage 0)
+## Current Stage (Stage 1)
 
-- Only the project skeleton, configuration, packaging metadata, smoke test, and architecture documentation exist.
-- Domain models, scheduler, persistence, recovery, reliability, security, providers, MCP, replay, SDK, CLI, and API are not yet implemented.
+- Implemented: domain exceptions, immutable strict Pydantic contracts (`WorkflowDefinition`, `WorkflowVersion`, `StepDefinition`, `StepDependency`, `OutputRef`, `RuntimeConfig`, `RetryPolicy`, `ExecutionBudget`, `RunContext`, `StepExecution`, `StepAttempt`, `Checkpoint`, `ExecutionEvent`, `ToolDefinition`, `ToolInvocation`, `ToolResult`, `ApprovalRequest`, `ModelRequest`, `ModelResponse`, `TokenUsage`), explicit pure state machines, structural DAG validation, separate registry validation, and canonical JSON/SHA-256 hashing.
+- Not yet implemented: scheduler, SQLite persistence, crash recovery, retry middleware, policy engine, LLM providers, MCP integration, observability/replay, SDK/CLI/API, and YAML workflow loading (deferred to Stage 10).
+- Note: `WorkflowDefinition.definition_hash()` identifies the declared configuration only; it cannot verify that externally registered Python/tool/MCP handler code is unchanged.
 
 ## Architectural & v1 Limitations
 

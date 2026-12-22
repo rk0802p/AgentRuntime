@@ -2,59 +2,63 @@
 
 ## Current status
 
-- Current stage: Stage 0 — Repository initialization and technical specification
-- Overall progress: 1 / 14 mandatory stages verified (Stage 0)
+- Current stage: Stage 1 — Domain models and execution contracts
+- Overall progress: 2 / 14 mandatory stages verified (Stages 0, 1)
 - Current branch: `development/agent-runtime`
-- Last verified commit: Stage 0 checkpoint commit (pending final hash in report)
+- Last verified commit: `142d1fa` (Stage 0); Stage 1 checkpoint pending commit hash
 - Last verification date: 2026-12-23
 
 ## Completed stages
 
 | Stage | Status | Commit | Verification |
 |-------|--------|--------|--------------|
-| 0 | PASS | Initial checkpoint | `uv sync --locked`, `pytest` (1 passed), `ruff check`, `ruff format --check`, `mypy --strict` |
+| 0 | PASS | `142d1fa` | `uv sync --locked`, `pytest` (1 passed), `ruff check`, `ruff format --check`, `mypy --strict` |
+| 1 | PASS | Pending | `pytest` (242 passed), `ruff check`, `ruff format --check`, `mypy --strict` (13 source files) |
 
 ## Current implementation
 
 - Completed capabilities:
-  - Git repository initialized on `development/agent-runtime` (with `main` base branch created).
-  - Python 3.11.9 virtual environment managed via `uv` with committed `uv.lock`.
-  - Minimal core (`pydantic`) and dev (`pytest`, `pytest-asyncio`, `ruff`, `mypy`) dependencies resolved and locked.
-  - Package layout created incrementally (`src/agentruntime/__init__.py`, `py.typed`).
-  - Smoke test verifying package import and metadata version match.
-  - Engineering specifications written: `README.md`, `AGENTS.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/EXECUTION_SEMANTICS.md`, `docs/THREAT_MODEL.md`, `docs/LIMITATIONS.md`, `docs/REQUIREMENTS.md`, `docs/decisions/0001-initial-architecture-decisions.md`.
+  - Stage 0 foundation, `uv` lockfile (Python 3.11.9), tooling, and initial architecture docs.
+  - Structured exception hierarchy in `src/agentruntime/exceptions.py`.
+  - Canonical JSON serializer, SHA-256 hashing helper, UTC timestamp validator, and `FrozenContract` base model in `src/agentruntime/models/common.py`.
+  - Workflow contracts (`WorkflowDefinition` with strict JSON loader, `WorkflowVersion`, `StepDefinition`, `StepDependency`, `OutputRef`, `RuntimeConfig`, `RetryPolicy`, `ExecutionBudget`).
+  - Execution contracts (`RunStatus`, `StepStatus`, `RunContext`, `StepExecution`, `StepAttempt`, `Checkpoint` with checksum verification).
+  - Tool, approval, event, and model contracts (`SideEffectCategory`, `ToolDefinition`, `ToolInvocation`, `ToolResult`, `ApprovalStatus`, `ApprovalRequest`, `EventType`, `ExecutionEvent`, `ModelRequest`, `ModelResponse`, `TokenUsage` with explicit `known=False`, `ToolCallRequest`).
+  - Explicit pure state machines (`ALLOWED_RUN_TRANSITIONS`, `ALLOWED_STEP_TRANSITIONS`, `ALLOWED_APPROVAL_TRANSITIONS`, `transition_run`, `transition_step`, `transition_approval`).
+  - Pure structural DAG validator (`validate_workflow_structure` using Kahn's algorithm) separated from registry-dependent validation (`validate_workflow_registrations`).
 - Partially implemented capabilities: None.
-- Missing capabilities: Stages 1–14 (domain contracts, scheduler, persistence, recovery, reliability, security, providers/agent loop, MCP, observability/replay, SDK/CLI/API, examples, fault injection/benchmarks, release, optional dashboard).
+- Missing capabilities: Stages 2–14 (scheduler, SQLite persistence, recovery, reliability, security, providers/agent loop, MCP, observability/replay, SDK/CLI/API, YAML loading, examples, fault injection/benchmarks, release, optional dashboard).
 
 ## Verification results
 
-- Unit tests: 1 passed, 0 failed, 0 skipped (`uv run pytest -q`)
+- Unit tests: 242 passed, 0 failed, 0 skipped (`uv run pytest -q`, 1.48s)
 - Integration tests: Not yet applicable (Stage 2+)
 - Recovery tests: Not yet applicable (Stage 4+)
 - Security tests: Not yet applicable (Stage 6+)
-- Lint: `uv run ruff check .` — All checks passed
-- Format: `uv run ruff format --check .` — 12 files already formatted
-- Type checking: `uv run mypy src/agentruntime` — Success: no issues found in 1 source file
-- Coverage: Not yet configured (planned for Stage 1+)
+- Lint: `uv run ruff check .` — All checks passed (after formatting 2 test files)
+- Format: `uv run ruff format --check .` — All files formatted
+- Type checking: `uv run mypy src/agentruntime` — Success: no issues found in 13 source files
+- Coverage: Not yet configured
 
 ## Known issues
 
-- None for Stage 0. (`asyncio_default_fixture_loop_scope = "function"` added to `pyproject.toml` to eliminate the `pytest-asyncio` deprecation warning.)
+- None for Stage 1.
+- Note: `WorkflowDefinition.definition_hash()` covers the declared definition only; it does not attest to the immutability of external handler implementations.
 
 ## Architecture decisions
 
-- ADR-0001 accepted: custom durable engine, local SQLite persistence, single-executor process with bounded async concurrency (`4`), DAG workflows with bounded internal agent loops, atomic local state+event transactions, explicit side-effect classification, and honest non-sandbox threat model boundary.
+- ADR-0001 retained.
+- Stage 1 decisions confirmed: JSON + strict Pydantic for workflow definitions; YAML deferred to Stage 10; structural DAG validation separated from handler registry validation; `RunStatus.CANCELLING` distinct from `CANCELLED`; `TokenUsage.unknown()` uses `known=False` with `None` counts rather than zero; `WorkflowVersion` holds runtime-generated `id`/`created_at` outside `WorkflowDefinition`.
 
 ## Hardware observations
 
 - OS: Windows 11 Home Single Language `10.0.26300`
 - CPU: AMD Ryzen 5 5625U (6 physical / 12 logical cores)
-- RAM: 7.34 GB total, ~1.27 GB free at environment inspection time
-- Python: 3.11.9 (64-bit) pinned in `.python-version` and `.venv`
-- `uv`: 0.13.7
+- RAM: 7.34 GB total
+- Python: 3.11.9 (64-bit)
 
 ## Next actions
 
-- Next required feature: Stage 1 — Domain models and execution contracts (`WorkflowDefinition`, `WorkflowVersion`, `StepDefinition`, `StepDependency`, `RunContext`, `RunStatus`, `StepStatus`, `StepAttempt`, `ExecutionEvent`, `Checkpoint`, `ToolDefinition`, `ToolInvocation`, `RetryPolicy`, `ExecutionBudget`, `ApprovalRequest`, `ModelRequest`, `ModelResponse`, explicit state machine, DAG validation, and canonical hashing).
-- Dependencies: Stage 0 complete and approved.
-- Acceptance criteria: Valid workflows pass, duplicates/cycles/missing deps/invalid transitions/invalid limits are rejected, round-trip serialization preserves semantics, canonical hashes are stable.
+- Next required feature: Stage 2 — Deterministic execution engine (local function/tool registry, execution context, dependency-aware DAG scheduler, sequential & bounded async parallel execution, failure propagation, in-memory event recording).
+- Dependencies: Stage 1 complete and approved.
+- Acceptance criteria: Single/linear/diamond/parallel DAGs execute correctly, concurrency limit enforced, intermediate failures block dependents while preserving independent outputs, sync/async handlers handled cleanly without blocking the event loop.

@@ -11,6 +11,35 @@ AgentRuntime executes versioned, immutable **directed acyclic graphs (DAGs)** of
 
 Arbitrary graph cycles are outside v1.
 
+### Canonical Serialization & Workflow Hashing
+
+Workflow definitions are loaded from JSON and validated strictly with Pydantic (`extra="forbid"`, immutable `frozen=True`). YAML loading is deferred to Stage 10.
+
+`WorkflowDefinition.definition_hash()` computes the lowercase SHA-256 hex digest of the definition's canonical JSON encoding:
+1. Dictionary keys are converted to strings and sorted lexicographically recursively.
+2. Sequence order (`steps`, `allowed_tools`, `outputs`, `depends_on`, lists/tuples) is strictly preserved.
+3. Compact separators `(",", ":")` are used with no extra whitespace.
+4. UTF-8 characters are preserved (`ensure_ascii=False`).
+5. Non-finite floats (`NaN`, `Infinity`, `-Infinity`) are rejected.
+6. Timezone-aware datetimes are normalized to UTC ISO-8601 strings; naive datetimes are rejected.
+7. Runtime-generated values (`WorkflowVersion.id`, `WorkflowVersion.created_at`) are kept outside `WorkflowDefinition` so they never affect the hash.
+
+**Important caveat:** A workflow definition hash uniquely identifies the declared workflow configuration; it does **not** prove that externally registered handler implementations (Python functions, tools, or MCP servers) have remained unchanged.
+
+### Run States
+
+| State | Meaning |
+|-------|---------|
+| `PENDING` | Created, not yet started |
+| `RUNNING` | Actively executing or able to schedule work |
+| `WAITING_APPROVAL` | Blocked awaiting an explicit human approval decision |
+| `WAITING_RETRY` | No other eligible work; waiting for a persisted retry time |
+| `WAITING_RECONCILIATION` | Blocked awaiting resolution of an `UNKNOWN_OUTCOME` external action |
+| `CANCELLING` | Cancellation requested; awaiting active work to settle (distinct from completed cancellation) |
+| `SUCCEEDED` | Completed successfully (terminal) |
+| `FAILED` | Terminated due to failure or budget/retry exhaustion (terminal) |
+| `CANCELLED` | Cancellation completed with no unresolved external outcome (terminal) |
+
 ## Step States
 
 | State | Meaning |
