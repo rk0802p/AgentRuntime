@@ -2,12 +2,14 @@
 
 This document records deliberate boundaries and known limitations honestly.
 
-## Current Stage (Stage 2)
+## Current Stage (Stage 3)
 
-- Implemented: trusted local `FunctionRegistry` and `ToolRegistry` (sync via `asyncio.to_thread`, async directly, schema validation), isolated `InMemoryRunContext`, dependency-aware `DAGScheduler` with bounded `asyncio` concurrency, failure propagation preserving independent branches, in-memory monotonic events, and offline data pipeline example.
-- Stage 2 limitations:
-  - Execution state and events are **strictly in-memory** (no SQLite persistence, checkpoints, or crash recovery yet).
-  - No automatic retries, policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.
+- Implemented: SQLite persistence (`aiosqlite`, `WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`), ordered schema migrations (`v001_initial`), cross-platform OS file lock (`DatabaseOwnerLock`), typed repositories, atomic state+event+checkpoint commits, checksum-verified checkpoints, read-only fresh-process inspection, and SQLite integrity checks.
+- Stage 3 limitations:
+  - **No crash recovery / resume yet:** Reopening an interrupted run exposes its persisted state without automatically restarting or reconciling in-flight steps (Stage 4).
+  - **No automatic retries, idempotency ledger, policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.**
+  - **Append-only event store is not tamper-proof:** Application code and SQLite constraints enforce monotonic sequences and reject duplicates, but someone with direct write access to the SQLite file can alter rows.
+  - **File locking boundaries:** OS locks (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) are reliable on local filesystems only; network filesystems (NFS, SMB) and symlink/hardlink path aliases may not guarantee exclusive cross-host locking.
   - One active workflow execution per `ExecutionEngine` instance (`ENGINE_BUSY` on concurrent call).
   - Agent steps (`StepType.AGENT`) are rejected prior to execution until Stage 7.
   - Cancelling an awaiting coroutine around `asyncio.to_thread` does not forcibly terminate a running synchronous handler thread.

@@ -1,9 +1,9 @@
-"""Deterministic in-memory workflow execution engine (Stage 2)."""
+"""Deterministic workflow execution engine (in-memory or SQLite-backed)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentruntime.core.context import ExecutionResult, InMemoryRunContext
 from agentruntime.core.scheduler import DAGScheduler
@@ -15,14 +15,21 @@ from agentruntime.exceptions import AgentRuntimeError, WorkflowValidationError
 from agentruntime.models.workflow import StepType, WorkflowDefinition
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
 
+if TYPE_CHECKING:
+    from agentruntime.persistence.repositories import SQLitePersistence
+
 
 class ExecutionEngine:
     """Runs validated deterministic DAG workflows using trusted local registries.
 
-    Limitations in Stage 2:
-    - All execution state and events are strictly **in-memory** (not durable).
+    When ``persistence`` is supplied, SQLite is the authoritative record for
+    workflow versions, run state, steps, attempts, events, and checkpoints.
+    When omitted, execution state remains strictly in-memory.
+
+    Limitations in Stage 3:
+    - Crash recovery / automatic resume is not implemented until Stage 4.
     - Supports one active execution per engine instance at a time.
-    - Agent steps (``StepType.AGENT``) are rejected prior to execution (planned Stage 7).
+    - Agent steps (``StepType.AGENT``) are rejected prior to execution (Stage 7).
     - Automatic retries, approvals, policies, and MCP tools are not yet implemented.
     """
 
@@ -32,21 +39,23 @@ class ExecutionEngine:
         function_registry: FunctionRegistry | None = None,
         tool_registry: ToolRegistry | None = None,
         max_concurrency: int = 4,
+        persistence: SQLitePersistence | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
         self.functions = function_registry if function_registry is not None else FunctionRegistry()
         self.tools = tool_registry if tool_registry is not None else ToolRegistry()
         self.max_concurrency = max_concurrency
+        self.persistence = persistence
         self._active = False
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
-        """Validate structure, Stage 2 supported step types, and handler registrations."""
+        """Validate structure, supported step types, and handler registrations."""
         topo_order = validate_workflow_structure(workflow)
         for step in workflow.steps:
             if step.type is StepType.AGENT:
                 raise WorkflowValidationError(
-                    f"Step '{step.id}' uses unsupported step type 'agent' in Stage 2.",
+                    f"Step '{step.id}' uses unsupported step type 'agent' in Stage 3.",
                     code="UNSUPPORTED_STEP_TYPE",
                     details={"step_id": step.id, "step_type": step.type.value},
                 )
@@ -64,8 +73,9 @@ class ExecutionEngine:
         *,
         inputs: Mapping[str, Any] | None = None,
         max_concurrency: int | None = None,
+        run_id: str | None = None,
     ) -> ExecutionResult:
-        """Validate and execute ``workflow`` in an isolated in-memory run context."""
+        """Validate and execute ``workflow``, persisting transitions when configured."""
         if self._active:
             raise AgentRuntimeError(
                 "This ExecutionEngine instance is already executing a workflow.",
@@ -79,11 +89,33 @@ class ExecutionEngine:
 
         self._active = True
         try:
-            ctx = InMemoryRunContext(workflow=workflow, initial_inputs=inputs)
+            if self.persistence is not None:
+                wf_version = await self.persistence.workflows.register(workflow)
+                ctx = InMemoryRunContext(
+                    workflow=workflow,
+                    workflow_version_id=wf_version.id,
+                    initial_inputs=inputs,
+                    run_id=run_id,
+                    emit_initial_event=False,
+                )
+                created_event = await self.persistence.create_run(
+                    workflow_version=wf_version,
+                    run_context=ctx.run_context,
+                    step_executions=ctx.step_executions,
+                )
+                ctx.record_committed_event(created_event)
+            else:
+                ctx = InMemoryRunContext(
+                    workflow=workflow,
+                    initial_inputs=inputs,
+                    run_id=run_id,
+                )
+
             scheduler = DAGScheduler(
                 function_registry=self.functions,
                 tool_registry=self.tools,
                 max_concurrency=limit,
+                persistence=self.persistence,
             )
             return await scheduler.execute(ctx)
         finally:

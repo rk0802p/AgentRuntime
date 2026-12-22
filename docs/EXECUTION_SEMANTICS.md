@@ -113,6 +113,14 @@ AgentRuntime therefore **does not claim universal exactly-once external executio
 - **Cancellation of sync handlers:** Synchronous handlers run in worker threads via `asyncio.to_thread`. Cancelling the awaiting coroutine does **not** forcibly interrupt a running Python thread.
 - **Durability note:** Stage 2 events and execution state are strictly **in-memory** and are lost on process exit (SQLite persistence begins in Stage 3).
 
+## Stage 3 Durable Persistence & Transaction Rules
+
+- **Authoritative store:** In persistent mode, SQLite is the authoritative source of execution state. Every state transition commits to SQLite *before* the scheduler updates its in-memory view or reports completion.
+- **Atomic state + event + checkpoint:** Each durable transition runs inside a serialized `BEGIN IMMEDIATE` ... `COMMIT` transaction that validates the current persisted status, updates the row(s), allocates the next monotonic event sequence, inserts the event into `execution_events`, and (for boundary events in `CHECKPOINT_EVENT_TYPES`: `run.started`, `step.completed`, `step.failed`, `step.skipped`, `step.cancelled`, `run.completed`, `run.failed`, `run.cancelled`) persists a canonically serialized, SHA-256-checksummed checkpoint referencing that exact committed sequence.
+- **Uncertain commit handling:** If cancellation or an SQLite error interrupts `COMMIT`, `SQLiteDatabase.last_uncertain_commit` is set to `True` rather than guessing whether the commit succeeded.
+- **No automatic resume in Stage 3:** Reopening a database containing an interrupted `RUNNING` run exposes its persisted state and open attempt records read-only without re-executing handlers.
+- **Registry version caveat:** Workflow definition hashes identify declared configurations only; verifying registered Python handler implementations across restarts remains a limitation documented for future recovery work.
+
 ## Core Non-Negotiable Invariants
 
 1. No step runs before its dependencies are resolved.

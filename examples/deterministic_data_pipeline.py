@@ -1,18 +1,29 @@
-"""Offline deterministic reference workflow (Stage 2).
+"""Offline deterministic reference workflow (Stages 2-3).
 
 DAG shape:
     load_input -> validate_records (parallel) -> merge_results
                -> compute_stats    (parallel) ->
 
 Includes an intentionally failing variant to demonstrate failure propagation.
-Run with:
+
+Examples:
+    # In-memory execution:
     uv run python examples/deterministic_data_pipeline.py
+
+    # Durable SQLite execution (prints run IDs for fresh-process inspection):
+    uv run python examples/deterministic_data_pipeline.py --db ./demo.db
+
+    # Fresh-process read-only inspection (executes zero handlers):
+    uv run python examples/deterministic_data_pipeline.py --db ./demo.db --inspect <run_id>
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
 import statistics
+from pathlib import Path
 from typing import Any
 
 from agentruntime.core import ExecutionEngine
@@ -24,6 +35,7 @@ from agentruntime.models import (
     StepType,
     WorkflowDefinition,
 )
+from agentruntime.persistence import SQLiteDatabase, SQLitePersistence
 from agentruntime.tools import FunctionRegistry
 
 
@@ -110,7 +122,7 @@ def build_workflow(max_concurrency: int = 4) -> WorkflowDefinition:
     )
 
 
-async def main() -> None:
+async def _run_and_report(engine: ExecutionEngine, wf: WorkflowDefinition) -> tuple[str, str]:
     sample_rows = [
         {"id": "r1", "score": 82.0},
         {"id": "r2", "score": 91.5},
@@ -118,20 +130,89 @@ async def main() -> None:
         {"id": "r4", "score": 88.0},
     ]
 
-    engine = ExecutionEngine(function_registry=build_registry(), max_concurrency=4)
-    wf = build_workflow(max_concurrency=4)
-
     ok_result = await engine.run(wf, inputs={"rows": sample_rows, "force_failure": False})
-    print("HAPPY PATH:", ok_result.status.value)
+    print(f"HAPPY PATH ({ok_result.run_id}): {ok_result.status.value}")
     print("  max_observed_concurrency:", ok_result.max_observed_concurrency)
     print("  stats:", dict(ok_result.outputs["stats"]))
     print("  events:", len(ok_result.events))
 
     fail_result = await engine.run(wf, inputs={"rows": sample_rows, "force_failure": True})
-    print("FAILURE PATH:", fail_result.status.value)
+    print(f"FAILURE PATH ({fail_result.run_id}): {fail_result.status.value}")
     print("  step_statuses:", {k: v.value for k, v in fail_result.step_statuses.items()})
     print("  skipped_reasons:", dict(fail_result.skipped_reasons))
     print("  independent stats retained:", dict(fail_result.outputs["stats"]))
+    return ok_result.run_id, fail_result.run_id
+
+
+async def _inspect_run(db_path: Path, run_id: str) -> None:
+    """Inspect a persisted run read-only without constructing any handler registry."""
+    async with SQLiteDatabase(db_path, read_only=True) as db:
+        persistence = SQLitePersistence(db)
+        info = await persistence.inspect_run(run_id)
+        report = await db.verify_integrity()
+        summary = {
+            "workflow": f"{info.workflow_version.name}@{info.workflow_version.version}",
+            "definition_hash": info.workflow_version.definition_hash,
+            "run_id": info.run.context.run_id,
+            "status": info.run.context.status.value,
+            "error_code": info.run.error_code,
+            "steps": {
+                rec.execution.step_id: {
+                    "status": rec.execution.status.value,
+                    "output": rec.output,
+                    "error_code": rec.execution.error_code,
+                    "skipped_reason": rec.skipped_reason,
+                }
+                for rec in info.steps
+            },
+            "event_count": len(info.events),
+            "checkpoint_sequence": (
+                info.latest_checkpoint.sequence if info.latest_checkpoint else None
+            ),
+            "checkpoint_checksum": (
+                info.latest_checkpoint.checksum if info.latest_checkpoint else None
+            ),
+            "integrity_ok": report.ok,
+        }
+        print(json.dumps(summary, indent=2, sort_keys=True))
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="AgentRuntime deterministic data pipeline demo.")
+    parser.add_argument("--db", type=Path, default=None, help="Path to local SQLite database.")
+    parser.add_argument(
+        "--inspect",
+        type=str,
+        default=None,
+        help="Read-only inspect the specified run ID (no handlers executed).",
+    )
+    args = parser.parse_args()
+
+    if args.inspect is not None:
+        if args.db is None:
+            raise SystemExit("--inspect requires --db <path>.")
+        await _inspect_run(args.db, args.inspect)
+        return
+
+    wf = build_workflow(max_concurrency=4)
+    if args.db is None:
+        engine = ExecutionEngine(function_registry=build_registry(), max_concurrency=4)
+        await _run_and_report(engine, wf)
+        return
+
+    async with SQLiteDatabase(args.db) as db:
+        persistence = SQLitePersistence(db)
+        engine = ExecutionEngine(
+            function_registry=build_registry(),
+            max_concurrency=4,
+            persistence=persistence,
+        )
+        ok_id, fail_id = await _run_and_report(engine, wf)
+        report = await db.verify_integrity()
+        print("INTEGRITY CHECK:", "ok" if report.ok else report.integrity_messages)
+        cmd = "uv run python examples/deterministic_data_pipeline.py"
+        print(f"INSPECT HAPPY: {cmd} --db {args.db} --inspect {ok_id}")
+        print(f"INSPECT FAIL : {cmd} --db {args.db} --inspect {fail_id}")
 
 
 if __name__ == "__main__":

@@ -100,3 +100,55 @@ class ApprovalError(AgentRuntimeError):
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message, code=code, details=details)
+
+
+class PersistenceError(AgentRuntimeError):
+    """Raised when a durable storage operation or constraint check fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "PERSISTENCE_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+
+
+class DatabaseOwnershipError(PersistenceError):
+    """Raised when another executor already owns the SQLite database."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "DATABASE_OWNERSHIP_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+
+
+class MigrationError(PersistenceError):
+    """Raised when schema migrations fail or encounter an unsupported version."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MIGRATION_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+
+
+class CheckpointIntegrityError(PersistenceError):
+    """Raised when a persisted checkpoint fails checksum or schema verification."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "CHECKPOINT_INTEGRITY_ERROR",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)

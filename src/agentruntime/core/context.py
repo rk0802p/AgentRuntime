@@ -74,6 +74,7 @@ class InMemoryRunContext:
         workflow_version_id: str | None = None,
         initial_inputs: Mapping[str, Any] | None = None,
         run_id: str | None = None,
+        emit_initial_event: bool = True,
     ) -> None:
         now = utc_now()
         self.workflow = workflow
@@ -119,14 +120,15 @@ class InMemoryRunContext:
                 updated_at=now,
             )
 
-        self.emit_event(
-            EventType.RUN_CREATED,
-            payload={
-                "workflow_name": workflow.name,
-                "workflow_version": workflow.version,
-                "workflow_hash": self.workflow_hash,
-            },
-        )
+        if emit_initial_event:
+            self.emit_event(
+                EventType.RUN_CREATED,
+                payload={
+                    "workflow_name": workflow.name,
+                    "workflow_version": workflow.version,
+                    "workflow_hash": self.workflow_hash,
+                },
+            )
 
     @property
     def run_status(self) -> RunStatus:
@@ -134,6 +136,12 @@ class InMemoryRunContext:
 
     def get_step_status(self, step_id: str) -> StepStatus:
         return self.step_executions[step_id].status
+
+    def record_committed_event(self, event: ExecutionEvent) -> None:
+        """Record an event that has already been durably committed by persistence."""
+        self.events.append(event)
+        if event.sequence > self._event_seq:
+            self._event_seq = event.sequence
 
     def emit_event(
         self,
@@ -168,10 +176,11 @@ class InMemoryRunContext:
         *,
         event_type: EventType,
         payload: Mapping[str, Any] | None = None,
+        committed_event: ExecutionEvent | None = None,
     ) -> None:
         """Transition run status through the validated state machine and record event."""
         new_status = transition_run(self.run_context.status, target)
-        now = utc_now()
+        now = committed_event.timestamp if committed_event is not None else utc_now()
         self.run_context = self.run_context.model_copy(
             update={"status": new_status, "updated_at": now}
         )
@@ -179,22 +188,33 @@ class InMemoryRunContext:
             self.started_at = now
         elif target in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}:
             self.finished_at = now
-        self.emit_event(event_type, payload=payload)
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(event_type, payload=payload)
 
-    def mark_step_ready(self, step_id: str) -> None:
+    def mark_step_ready(
+        self,
+        step_id: str,
+        *,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
         current = self.step_executions[step_id]
         new_status = transition_step(current.status, StepStatus.READY)
+        now = committed_event.timestamp if committed_event is not None else utc_now()
         self.step_executions[step_id] = current.model_copy(
-            update={"status": new_status, "updated_at": utc_now()}
+            update={"status": new_status, "updated_at": now}
         )
-        self.emit_event(EventType.STEP_READY, step_id=step_id)
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(EventType.STEP_READY, step_id=step_id)
 
-    def start_step_attempt(self, step_id: str) -> StepAttempt:
+    def prepare_step_attempt(self, step_id: str) -> StepAttempt:
+        """Construct the next ``StepAttempt`` without mutating context state."""
         current = self.step_executions[step_id]
-        new_status = transition_step(current.status, StepStatus.RUNNING)
-        now = utc_now()
         attempt_num = current.attempt_count + 1
-        attempt = StepAttempt(
+        return StepAttempt(
             attempt_id=f"att_{uuid4().hex[:16]}",
             step_run_id=current.step_run_id,
             run_id=self.run_id,
@@ -202,8 +222,22 @@ class InMemoryRunContext:
             logical_operation_id=current.logical_operation_id,
             attempt_number=attempt_num,
             status=StepStatus.RUNNING,
-            started_at=now,
+            started_at=utc_now(),
         )
+
+    def start_step_attempt(
+        self,
+        step_id: str,
+        *,
+        attempt: StepAttempt | None = None,
+        committed_event: ExecutionEvent | None = None,
+    ) -> StepAttempt:
+        current = self.step_executions[step_id]
+        new_status = transition_step(current.status, StepStatus.RUNNING)
+        if attempt is None:
+            attempt = self.prepare_step_attempt(step_id)
+        now = attempt.started_at
+        attempt_num = attempt.attempt_number
         self.step_executions[step_id] = current.model_copy(
             update={"status": new_status, "attempt_count": attempt_num, "updated_at": now}
         )
@@ -211,12 +245,15 @@ class InMemoryRunContext:
         self.active_concurrency += 1
         if self.active_concurrency > self.max_observed_concurrency:
             self.max_observed_concurrency = self.active_concurrency
-        self.emit_event(
-            EventType.STEP_STARTED,
-            step_id=step_id,
-            attempt_id=attempt.attempt_id,
-            payload={"attempt_number": attempt_num},
-        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_STARTED,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id,
+                payload={"attempt_number": attempt_num},
+            )
         return attempt
 
     def complete_step_attempt_succeeded(
@@ -224,8 +261,10 @@ class InMemoryRunContext:
         step_id: str,
         attempt: StepAttempt,
         output: Mapping[str, Any],
+        *,
+        committed_event: ExecutionEvent | None = None,
     ) -> None:
-        now = utc_now()
+        now = committed_event.timestamp if committed_event is not None else utc_now()
         self.active_concurrency = max(0, self.active_concurrency - 1)
         # Ensure non-finite floats and non-JSON values never enter execution state.
         canonical_json(output)
@@ -234,18 +273,26 @@ class InMemoryRunContext:
 
         current = self.step_executions[step_id]
         new_status = transition_step(current.status, StepStatus.SUCCEEDED)
+        output_ref = (
+            f"sqlite:step_runs:{current.step_run_id}"
+            if committed_event is not None
+            else f"mem:{step_id}"
+        )
         self.step_executions[step_id] = current.model_copy(
-            update={"status": new_status, "output_ref": f"mem:{step_id}", "updated_at": now}
+            update={"status": new_status, "output_ref": output_ref, "updated_at": now}
         )
         self._replace_attempt(
             attempt.model_copy(update={"status": StepStatus.SUCCEEDED, "finished_at": now})
         )
-        self.emit_event(
-            EventType.STEP_COMPLETED,
-            step_id=step_id,
-            attempt_id=attempt.attempt_id,
-            payload={"output_keys": sorted(str(k) for k in frozen_out)},
-        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_COMPLETED,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id,
+                payload={"output_keys": sorted(str(k) for k in frozen_out)},
+            )
 
     def complete_step_attempt_failed(
         self,
@@ -254,8 +301,9 @@ class InMemoryRunContext:
         *,
         error_code: str,
         error_message: str,
+        committed_event: ExecutionEvent | None = None,
     ) -> None:
-        now = utc_now()
+        now = committed_event.timestamp if committed_event is not None else utc_now()
         self.active_concurrency = max(0, self.active_concurrency - 1)
         current = self.step_executions[step_id]
         new_status = transition_step(current.status, StepStatus.FAILED)
@@ -278,15 +326,24 @@ class InMemoryRunContext:
             )
         )
         self.errors.append(StepErrorRecord(code=error_code, message=error_message, step_id=step_id))
-        self.emit_event(
-            EventType.STEP_FAILED,
-            step_id=step_id,
-            attempt_id=attempt.attempt_id,
-            payload={"error_code": error_code, "error_message": error_message},
-        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_FAILED,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id,
+                payload={"error_code": error_code, "error_message": error_message},
+            )
 
-    def mark_step_cancelled(self, step_id: str, attempt: StepAttempt | None = None) -> None:
-        now = utc_now()
+    def mark_step_cancelled(
+        self,
+        step_id: str,
+        attempt: StepAttempt | None = None,
+        *,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
+        now = committed_event.timestamp if committed_event is not None else utc_now()
         if attempt is not None:
             self.active_concurrency = max(0, self.active_concurrency - 1)
             self._replace_attempt(
@@ -304,25 +361,37 @@ class InMemoryRunContext:
         self.step_executions[step_id] = current.model_copy(
             update={"status": new_status, "updated_at": now}
         )
-        self.emit_event(
-            EventType.STEP_CANCELLED,
-            step_id=step_id,
-            attempt_id=attempt.attempt_id if attempt is not None else None,
-        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_CANCELLED,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id if attempt is not None else None,
+            )
 
-    def mark_step_skipped(self, step_id: str, *, reason: str) -> None:
-        now = utc_now()
+    def mark_step_skipped(
+        self,
+        step_id: str,
+        *,
+        reason: str,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
+        now = committed_event.timestamp if committed_event is not None else utc_now()
         current = self.step_executions[step_id]
         new_status = transition_step(current.status, StepStatus.SKIPPED)
         self.step_executions[step_id] = current.model_copy(
             update={"status": new_status, "updated_at": now}
         )
         self.skipped_reasons[step_id] = reason
-        self.emit_event(
-            EventType.STEP_SKIPPED,
-            step_id=step_id,
-            payload={"reason": reason},
-        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_SKIPPED,
+                step_id=step_id,
+                payload={"reason": reason},
+            )
 
     def get_output_copy(self, step_id: str) -> dict[str, Any]:
         """Return a deep mutable copy of a completed step's output."""
