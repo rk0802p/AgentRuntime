@@ -75,6 +75,7 @@ ALLOWED_STEP_TRANSITIONS: Mapping[StepStatus, frozenset[StepStatus]] = {
         {
             StepStatus.RUNNING,
             StepStatus.WAITING_APPROVAL,
+            StepStatus.FAILED,
             StepStatus.SKIPPED,
             StepStatus.CANCELLED,
         }

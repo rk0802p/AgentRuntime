@@ -408,6 +408,62 @@ class InMemoryRunContext:
                 payload={"retry_released": True},
             )
 
+    def mark_step_waiting_approval(
+        self,
+        step_id: str,
+        *,
+        approval_id: str,
+        reason: str,
+        committed_events: list[ExecutionEvent] | None = None,
+    ) -> None:
+        """Transition a READY step to WAITING_APPROVAL without occupying an execution slot."""
+        now = committed_events[0].timestamp if committed_events else utc_now()
+        current = self.step_executions[step_id]
+        if current.status is not StepStatus.WAITING_APPROVAL:
+            new_status = transition_step(current.status, StepStatus.WAITING_APPROVAL)
+            self.step_executions[step_id] = current.model_copy(
+                update={"status": new_status, "updated_at": now}
+            )
+        if committed_events is not None:
+            for ev in committed_events:
+                self.record_committed_event(ev)
+        else:
+            self.emit_event(
+                EventType.STEP_WAITING_APPROVAL,
+                step_id=step_id,
+                payload={"approval_id": approval_id, "reason": reason},
+            )
+
+    def mark_step_failed_without_attempt(
+        self,
+        step_id: str,
+        *,
+        error_code: str,
+        error_message: str,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
+        """Fail a step prior to dispatch (e.g., policy denial or expired/rejected approval)."""
+        now = committed_event.timestamp if committed_event is not None else utc_now()
+        current = self.step_executions[step_id]
+        new_status = transition_step(current.status, StepStatus.FAILED)
+        self.step_executions[step_id] = current.model_copy(
+            update={
+                "status": new_status,
+                "error_code": error_code,
+                "error_message": error_message,
+                "updated_at": now,
+            }
+        )
+        self.errors.append(StepErrorRecord(code=error_code, message=error_message, step_id=step_id))
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_FAILED,
+                step_id=step_id,
+                payload={"error_code": error_code, "error_message": error_message},
+            )
+
     def mark_step_unknown_outcome(
         self,
         step_id: str,

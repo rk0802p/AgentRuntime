@@ -65,7 +65,13 @@ EXPECTED_RUN_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
 EXPECTED_STEP_TRANSITIONS: dict[StepStatus, frozenset[StepStatus]] = {
     StepStatus.PENDING: frozenset({StepStatus.READY, StepStatus.SKIPPED, StepStatus.CANCELLED}),
     StepStatus.READY: frozenset(
-        {StepStatus.RUNNING, StepStatus.WAITING_APPROVAL, StepStatus.SKIPPED, StepStatus.CANCELLED}
+        {
+            StepStatus.RUNNING,
+            StepStatus.WAITING_APPROVAL,
+            StepStatus.FAILED,
+            StepStatus.SKIPPED,
+            StepStatus.CANCELLED,
+        }
     ),
     StepStatus.RUNNING: frozenset(
         {

@@ -2,11 +2,16 @@
 
 This document records deliberate boundaries and known limitations honestly.
 
-## Current Stage (Stage 4)
+## Current Stage (Stage 6)
 
-- Implemented: Crash recovery and resumable execution over SQLite (`v002_recovery` handler manifests & recovery decisions, authoritative state reconstruction, trusted reconciliation adapter protocol, explicit `inspect_run()` / `list_interrupted_runs()` / `recover()` / `resume()`, full recovery event trail, and C01–C14 subprocess recovery tests).
-- Stage 4 limitations:
-  - **No automatic retry backoff middleware or external idempotency ledger yet:** Those are scheduled for Stage 5.
+- Implemented: Application-level security policy engine (`default-deny`, deterministic precedence, workflow `allowed_tools`, argument & size checks), persistent human approval gates (`v004_security`, canonical argument hash & policy binding, atomic single-winner decisions, restart & cancellation support), restricted `FilesystemGuard`, centralized sensitive-data redaction, durable authorization audit records, and trusted operator interfaces on `ExecutionEngine`.
+- Stage 6 limitations:
+  - **Not an OS sandbox:** Policies control runtime dispatch only; trusted registered Python handlers run with the host OS user's privileges.
+  - **Local SQLite is not an encrypted secrets vault:** Redaction protects diagnostic logs, summaries, and error messages, not raw database payloads on disk.
+  - **Filesystem TOCTOU:** `Path.resolve()` checks symlinks/junctions at validation time but cannot eliminate concurrent external-process TOCTOU races.
+  - **Post-allocation size checks:** Argument and result size limits validate already-constructed Python objects and cannot prevent prior caller- or handler-side memory allocation.
+  - **Local operator trust model:** Approval methods require additional authentication/authorization controls before exposure over a network API.
+  - **No LLM providers, agent loop, MCP integration, API, or CLI yet.**
   - **Handler compatibility caveat:** Matching declared handler versions, side-effect categories, and Pydantic schema hashes prevents accidental mismatches across restarts, but does not cryptographically prove arbitrary Python function bodies are unchanged.
   - **Finite test matrix:** Recovery correctness is demonstrated for the verified C01–C14 controlled test scenarios and does not claim universal 100% recovery across arbitrary external systems.
   - **No policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.**

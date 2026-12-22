@@ -43,7 +43,14 @@ from agentruntime.reliability import (
     ReconciliationStatus,
     build_handler_manifest,
 )
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
+
+_TEST_ALLOW_ALL = SecurityPolicy(
+    policy_id="test-allow-all",
+    version="1.0.0",
+    rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+)
 
 
 def _fn_step(
@@ -222,7 +229,7 @@ asyncio.run(main())
 """
     _spawn_and_kill_at_signal(script, sig)
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(persistence=SQLitePersistence(db), security_policy=_TEST_ALLOW_ALL)
         assert await engine.list_interrupted_runs() == []
         assert (await db.verify_integrity()).ok is True
 
@@ -251,7 +258,11 @@ async def test_c02_c03_crash_after_run_creation_before_step_claim(tmp_path: Path
         run_id = ctx.run_id
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         assert run_id in await engine.list_interrupted_runs()
         result = await engine.resume(run_id)
         assert result.status is RunStatus.SUCCEEDED
@@ -277,6 +288,7 @@ from agentruntime.models.workflow import (
     WorkflowDefinition,
 )
 from agentruntime.persistence import SQLiteDatabase, SQLitePersistence
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools.registry import FunctionRegistry
 
 def _log(name):
@@ -327,7 +339,16 @@ async def main():
         ),
     )
     async with SQLiteDatabase({str(db_path)!r}) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        pol = SecurityPolicy(
+            policy_id="t",
+            version="1.0.0",
+            rules=(PolicyRule(id="a", effect=PolicyDecision.ALLOW),),
+        )
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=pol,
+        )
         await engine.run(wf, inputs={{"seed": 4}}, run_id="run_c05")
 
 asyncio.run(main())
@@ -337,7 +358,9 @@ asyncio.run(main())
     funcs = _make_linear_registry(log)
     async with SQLiteDatabase(db_path) as db:
         p = SQLitePersistence(db)
-        engine = ExecutionEngine(function_registry=funcs, persistence=p)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=p, security_policy=_TEST_ALLOW_ALL
+        )
         report = await engine.recover("run_c05")
         assert report.can_resume is True
         assert report.retained_steps == ("s1",)
@@ -485,7 +508,11 @@ async def test_c06_c08_parallel_dag_preserves_completed_branch(tmp_path: Path) -
         run_id = ctx.run_id
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         result = await engine.resume(run_id)
         assert result.status is RunStatus.SUCCEEDED
         assert dict(result.outputs["join"]) == {"sum": 25}
@@ -552,6 +579,7 @@ async def test_c09_external_side_effect_reconciled_and_non_idempotent_blocked(
             tool_registry=tools_rec,
             persistence=SQLitePersistence(db),
             reconcilers={"ext.charge": _FixtureReconciler(fixture)},
+            security_policy=_TEST_ALLOW_ALL,
         )
         report = await engine.recover(run_id_rec)
         assert report.reconciled_steps == ("charge",)
@@ -596,7 +624,11 @@ async def test_c09_external_side_effect_reconciled_and_non_idempotent_blocked(
         run_id_block = ctx.run_id
 
     async with SQLiteDatabase(db_block) as db:
-        engine = ExecutionEngine(tool_registry=tools_unsafe, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            tool_registry=tools_unsafe,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         report = await engine.recover(run_id_block)
         assert report.can_resume is False
         assert report.blocked_unknown_steps == ("charge",)
@@ -618,13 +650,19 @@ async def test_c10_c11_c12_c13_c14_transaction_terminal_and_double_recovery(tmp_
 
     async with SQLiteDatabase(db_path) as db:
         p = SQLitePersistence(db, _before_event_hook=fail_on_complete)
-        engine = ExecutionEngine(function_registry=funcs, persistence=p)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=p, security_policy=_TEST_ALLOW_ALL
+        )
         with pytest.raises(RuntimeError, match="boom between state and event"):
             await engine.run(wf, inputs={"seed": 1}, run_id="run_c10")
 
     # C11 & C14: fresh connection observes authoritative DB state and supports repeated recover().
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         r1 = await engine.recover("run_c10")
         r2 = await engine.recover("run_c10")
         assert r1.can_resume is True
@@ -664,7 +702,11 @@ async def test_handler_manifest_mismatch_and_missing_handler_block_recovery(tmp_
     # Missing handler blocks recovery.
     empty_funcs = FunctionRegistry()
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=empty_funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=empty_funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         with pytest.raises(HandlerCompatibilityError):
             await engine.recover(run_id)
 
@@ -674,7 +716,11 @@ async def test_handler_manifest_mismatch_and_missing_handler_block_recovery(tmp_
     funcs_v2.register("fn.s2", lambda inp: {"b": 2})
     funcs_v2.register("fn.s3", lambda inp: {"c": 3})
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs_v2, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs_v2,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         with pytest.raises(HandlerCompatibilityError):
             await engine.recover(run_id)
 
@@ -686,7 +732,11 @@ async def test_corrupted_checkpoint_and_competing_recovery_lock(tmp_path: Path) 
     funcs = _make_linear_registry()
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         res = await engine.run(wf, inputs={"seed": 1}, run_id="run_cp")
         cp = await engine.persistence.checkpoints.get_latest(res.run_id)  # type: ignore[union-attr]
         assert cp is not None

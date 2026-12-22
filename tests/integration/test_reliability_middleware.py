@@ -38,7 +38,14 @@ from agentruntime.reliability import (
     parse_retry_after,
     reconcile_with_bounds,
 )
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
+
+_TEST_ALLOW_ALL = SecurityPolicy(
+    policy_id="test-allow-all",
+    version="1.0.0",
+    rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+)
 
 
 class _FixedClock:
@@ -229,6 +236,7 @@ async def test_retry_transient_then_success_persists_schedules(tmp_path: Path) -
             function_registry=funcs,
             persistence=persistence,
             rng=_FixedRng(0.5),
+            security_policy=_TEST_ALLOW_ALL,
         )
         res = await engine.run(wf)
         assert res.status is RunStatus.SUCCEEDED
@@ -262,7 +270,11 @@ async def test_retry_permanent_error_fails_immediately(tmp_path: Path) -> None:
     )
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         res = await engine.run(wf)
         assert res.status is RunStatus.FAILED
         assert calls == 1
@@ -315,7 +327,9 @@ async def test_retry_waiting_releases_execution_slot() -> None:
             ),
         ),
     )
-    engine = ExecutionEngine(function_registry=funcs, max_concurrency=1)
+    engine = ExecutionEngine(
+        function_registry=funcs, max_concurrency=1, security_policy=_TEST_ALLOW_ALL
+    )
     res = await engine.run(wf)
     assert res.status is RunStatus.SUCCEEDED
     assert other_ran_during_wait is True
@@ -360,7 +374,9 @@ async def test_recovery_cannot_bypass_max_attempts(tmp_path: Path) -> None:
         )
 
         # Now reopen and recover: attempt 1/1 is already consumed!
-        engine = ExecutionEngine(function_registry=funcs, persistence=p)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=p, security_policy=_TEST_ALLOW_ALL
+        )
         report = await engine.recover("run_cap")
         assert report.can_resume is False
         assert "s1" in report.blocked_unknown_steps
@@ -393,7 +409,11 @@ async def test_attempt_timeout_and_operation_deadline_enforcement(tmp_path: Path
     )
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         res = await engine.run(wf)
         assert res.status is RunStatus.FAILED
         assert res.step_statuses["s1"] is StepStatus.FAILED
@@ -416,7 +436,9 @@ async def test_non_idempotent_timeout_becomes_unknown_outcome(tmp_path: Path) ->
     )
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(tool_registry=tools, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            tool_registry=tools, persistence=SQLitePersistence(db), security_policy=_TEST_ALLOW_ALL
+        )
         res = await engine.run(wf)
         assert res.status is RunStatus.WAITING_RECONCILIATION
         assert res.step_statuses["s1"] is StepStatus.UNKNOWN_OUTCOME
@@ -443,7 +465,11 @@ async def test_run_submission_idempotency_dedup_conflict_and_restart(tmp_path: P
     wf = _single_fn_wf(fn="op")
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         r1 = await engine.run(wf, inputs={"x": 7}, idempotency_key="job-1")
         r2 = await engine.run(wf, inputs={"x": 7}, idempotency_key="job-1")
         assert r1.run_id == r2.run_id
@@ -455,7 +481,11 @@ async def test_run_submission_idempotency_dedup_conflict_and_restart(tmp_path: P
 
     # Survives restart!
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         r3 = await engine.run(wf, inputs={"x": 7}, idempotency_key="job-1")
         assert r3.run_id == r1.run_id
         assert calls == 1
@@ -538,7 +568,9 @@ async def test_cooperative_idempotent_tool_single_effect_across_retry(tmp_path: 
 
     async with SQLiteDatabase(db_path) as db:
         p = SQLitePersistence(db)
-        engine = ExecutionEngine(tool_registry=tools, persistence=p)
+        engine = ExecutionEngine(
+            tool_registry=tools, persistence=p, security_policy=_TEST_ALLOW_ALL
+        )
         res = await engine.run(wf)
         assert res.status is RunStatus.SUCCEEDED
         assert calls == 2
@@ -630,7 +662,11 @@ async def test_durable_cancellation_stops_downstream_steps(tmp_path: Path) -> No
     funcs.register("f2", f2, side_effect=SideEffectCategory.PURE)
 
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=_TEST_ALLOW_ALL,
+        )
         engine_ref["engine"] = engine
         res = await engine.run(wf, run_id="run_cancel")
         assert res.status is RunStatus.CANCELLED

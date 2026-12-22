@@ -18,7 +18,14 @@ from agentruntime.models.tool import SideEffectCategory
 from agentruntime.models.workflow import RetryPolicy, StepDefinition, StepType, WorkflowDefinition
 from agentruntime.persistence import SQLiteDatabase, SQLitePersistence
 from agentruntime.reliability import CategorizedError, ErrorCategory
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
+
+_TEST_ALLOW_ALL = SecurityPolicy(
+    policy_id="test-allow-all",
+    version="1.0.0",
+    rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+)
 
 
 async def _demo_a_transient_failure(work_dir: Path) -> dict[str, Any]:
@@ -53,7 +60,9 @@ async def _demo_a_transient_failure(work_dir: Path) -> dict[str, Any]:
     )
     async with SQLiteDatabase(db_path) as db:
         persistence = SQLitePersistence(db)
-        engine = ExecutionEngine(function_registry=funcs, persistence=persistence)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=persistence, security_policy=_TEST_ALLOW_ALL
+        )
         res = await engine.run(wf)
         schedules = await persistence.get_retry_schedules(res.run_id)
         return {
@@ -105,7 +114,9 @@ async def _demo_b_cooperative_idempotent(work_dir: Path) -> dict[str, Any]:
         ),
     )
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(tool_registry=tools, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            tool_registry=tools, persistence=SQLitePersistence(db), security_policy=_TEST_ALLOW_ALL
+        )
         res = await engine.run(wf)
         effects = [ln for ln in fixture_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
         return {
@@ -139,7 +150,9 @@ async def _demo_c_ambiguous_non_idempotent(work_dir: Path) -> dict[str, Any]:
         ),
     )
     async with SQLiteDatabase(db_path) as db:
-        engine = ExecutionEngine(tool_registry=tools, persistence=SQLitePersistence(db))
+        engine = ExecutionEngine(
+            tool_registry=tools, persistence=SQLitePersistence(db), security_policy=_TEST_ALLOW_ALL
+        )
         res = await engine.run(wf)
         return {
             "status": res.status.value,

@@ -14,6 +14,7 @@ from agentruntime.models.common import utc_now
 from agentruntime.persistence.migrations.v001_initial import SQL_V001_INITIAL
 from agentruntime.persistence.migrations.v002_recovery import SQL_V002_RECOVERY
 from agentruntime.persistence.migrations.v003_reliability import SQL_V003_RELIABILITY
+from agentruntime.persistence.migrations.v004_security import SQL_V004_SECURITY
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=3,
         name="reliability_idempotency_retries_and_deadlines",
         sql=SQL_V003_RELIABILITY,
+    ),
+    Migration(
+        version=4,
+        name="security_policies_approvals_and_audit",
+        sql=SQL_V004_SECURITY,
     ),
 )
 

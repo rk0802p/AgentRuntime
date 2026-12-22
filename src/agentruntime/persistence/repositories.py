@@ -11,8 +11,9 @@ from uuid import uuid4
 
 import aiosqlite
 
-from agentruntime.core.state_machine import transition_run, transition_step
-from agentruntime.exceptions import IdempotencyConflictError, PersistenceError
+from agentruntime.core.state_machine import transition_approval, transition_run, transition_step
+from agentruntime.exceptions import ApprovalError, IdempotencyConflictError, PersistenceError
+from agentruntime.models.approval import ApprovalRequest, ApprovalStatus
 from agentruntime.models.common import (
     canonical_json,
     reject_duplicate_json_keys,
@@ -144,6 +145,38 @@ class StepDeadlineRecord:
     step_id: str
     operation_deadline_at: datetime | None
     workflow_deadline_at: datetime | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PersistedApprovalRecord:
+    """Hydrated persistent approval request with display metadata."""
+
+    request: ApprovalRequest
+    step_id: str
+    policy_id: str
+    summary: str
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizationAuditRecord:
+    """Immutable durable record of a single policy evaluation decision."""
+
+    audit_id: str
+    run_id: str
+    step_run_id: str | None
+    logical_operation_id: str | None
+    step_id: str | None
+    handler_name: str
+    handler_version: str
+    argument_hash: str
+    policy_id: str
+    policy_version: str
+    decision: str
+    rule_id: str | None
+    reason: str
+    approval_id: str | None
+    redacted_summary: str
     created_at: datetime
 
 
@@ -2116,3 +2149,715 @@ class SQLitePersistence:
             (run_id,),
         )
         return bool(row is not None and int(row["cancellation_requested"]) == 1)
+
+    # ------------------------------------------------------------------
+    # Stage 6: Security policy versions, audit records & persistent approvals
+    # ------------------------------------------------------------------
+
+    async def upsert_policy_version(
+        self,
+        *,
+        policy_id: str,
+        policy_version: str,
+        policy_hash: str,
+        rules_json: str,
+    ) -> None:
+        """Persist a versioned policy snapshot if not already stored."""
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                """
+                INSERT OR IGNORE INTO policy_versions
+                    (policy_version, policy_id, policy_hash, rules_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (policy_version, policy_id, policy_hash, rules_json, now.isoformat()),
+            )
+
+    async def record_authorization_audit(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str | None,
+        step_run_id: str | None,
+        logical_operation_id: str | None,
+        handler_name: str,
+        handler_version: str,
+        argument_hash: str,
+        policy_id: str,
+        policy_version: str,
+        decision: str,
+        rule_id: str | None,
+        reason: str,
+        approval_id: str | None,
+        redacted_summary: str,
+    ) -> tuple[AuthorizationAuditRecord, ExecutionEvent]:
+        """Atomically persist an authorization audit row and ``POLICY_EVALUATED`` event."""
+        audit_id = f"aud_{uuid4().hex}"
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                """
+                INSERT INTO authorization_audit_records (
+                    audit_id, run_id, step_run_id, logical_operation_id, step_id,
+                    handler_name, handler_version, argument_hash, policy_id,
+                    policy_version, decision, rule_id, reason, approval_id,
+                    redacted_summary, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    audit_id,
+                    run_id,
+                    step_run_id,
+                    logical_operation_id,
+                    step_id,
+                    handler_name,
+                    handler_version,
+                    argument_hash,
+                    policy_id,
+                    policy_version,
+                    decision,
+                    rule_id,
+                    reason,
+                    approval_id,
+                    redacted_summary,
+                    now.isoformat(),
+                ),
+            )
+            event = await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.POLICY_EVALUATED,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                logical_operation_id=logical_operation_id,
+                payload={
+                    "audit_id": audit_id,
+                    "handler_name": handler_name,
+                    "handler_version": handler_version,
+                    "argument_hash": argument_hash,
+                    "policy_id": policy_id,
+                    "policy_version": policy_version,
+                    "decision": decision,
+                    "rule_id": rule_id,
+                    "reason": reason,
+                    "approval_id": approval_id,
+                    "redacted_summary": redacted_summary,
+                },
+                timestamp=now,
+            )
+        record = AuthorizationAuditRecord(
+            audit_id=audit_id,
+            run_id=run_id,
+            step_run_id=step_run_id,
+            logical_operation_id=logical_operation_id,
+            step_id=step_id,
+            handler_name=handler_name,
+            handler_version=handler_version,
+            argument_hash=argument_hash,
+            policy_id=policy_id,
+            policy_version=policy_version,
+            decision=decision,
+            rule_id=rule_id,
+            reason=reason,
+            approval_id=approval_id,
+            redacted_summary=redacted_summary,
+            created_at=now,
+        )
+        return record, event
+
+    async def list_authorization_audit_records(self, run_id: str) -> list[AuthorizationAuditRecord]:
+        """Return all persisted authorization audit records for ``run_id``."""
+        rows = await self.db.fetch_all(
+            """
+            SELECT * FROM authorization_audit_records
+            WHERE run_id = ?
+            ORDER BY created_at ASC, audit_id ASC
+            """,
+            (run_id,),
+        )
+        return [
+            AuthorizationAuditRecord(
+                audit_id=str(r["audit_id"]),
+                run_id=str(r["run_id"]),
+                step_run_id=str(r["step_run_id"]) if r["step_run_id"] is not None else None,
+                logical_operation_id=(
+                    str(r["logical_operation_id"])
+                    if r["logical_operation_id"] is not None
+                    else None
+                ),
+                step_id=str(r["step_id"]) if r["step_id"] is not None else None,
+                handler_name=str(r["handler_name"]),
+                handler_version=str(r["handler_version"]),
+                argument_hash=str(r["argument_hash"]),
+                policy_id=str(r["policy_id"]),
+                policy_version=str(r["policy_version"]),
+                decision=str(r["decision"]),
+                rule_id=str(r["rule_id"]) if r["rule_id"] is not None else None,
+                reason=str(r["reason"]),
+                approval_id=str(r["approval_id"]) if r["approval_id"] is not None else None,
+                redacted_summary=str(r["redacted_summary"]),
+                created_at=datetime.fromisoformat(str(r["created_at"])),
+            )
+            for r in rows
+        ]
+
+    @staticmethod
+    def _row_to_approval_record(r: Mapping[str, Any] | aiosqlite.Row) -> PersistedApprovalRecord:
+        req = ApprovalRequest(
+            approval_id=str(r["approval_id"]),
+            run_id=str(r["run_id"]),
+            step_run_id=str(r["step_run_id"]),
+            logical_operation_id=str(r["logical_operation_id"]),
+            tool_name=str(r["tool_name"]),
+            tool_version=str(r["tool_version"]),
+            argument_hash=str(r["argument_hash"]),
+            policy_version=str(r["policy_version"]),
+            status=ApprovalStatus(str(r["status"])),
+            reason=str(r["reason"]),
+            requested_at=datetime.fromisoformat(str(r["requested_at"])),
+            expires_at=datetime.fromisoformat(str(r["expires_at"])),
+            decided_at=_parse_optional_dt(r["decided_at"]),
+            decided_by=str(r["decided_by"]) if r["decided_by"] is not None else None,
+            decision_note=str(r["decision_note"]) if r["decision_note"] is not None else None,
+        )
+        return PersistedApprovalRecord(
+            request=req,
+            step_id=str(r["step_id"]),
+            policy_id=str(r["policy_id"]),
+            summary=str(r["summary"]),
+        )
+
+    async def create_or_get_approval_request(
+        self,
+        *,
+        run_id: str,
+        step_run_id: str,
+        step_id: str,
+        logical_operation_id: str,
+        tool_name: str,
+        tool_version: str,
+        argument_hash: str,
+        policy_id: str,
+        policy_version: str,
+        summary: str,
+        reason: str,
+        expires_at: datetime,
+        correlation_id: str,
+        requested_at: datetime | None = None,
+    ) -> tuple[PersistedApprovalRecord, list[ExecutionEvent], bool]:
+        """Atomically create (or return existing) approval request and wait step.
+
+        Returns ``(record, emitted_events, created_new)``.
+        """
+        now = requested_at if requested_at is not None else utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT * FROM approval_requests
+                WHERE run_id = ?
+                  AND step_run_id = ?
+                  AND logical_operation_id = ?
+                  AND argument_hash = ?
+                  AND policy_version = ?
+                """,
+                (run_id, step_run_id, logical_operation_id, argument_hash, policy_version),
+            )
+            existing = await cur.fetchone()
+            await cur.close()
+            if existing is not None:
+                rec = self._row_to_approval_record(existing)
+                return rec, [], False
+
+            approval_id = f"apr_{uuid4().hex}"
+            req = ApprovalRequest(
+                approval_id=approval_id,
+                run_id=run_id,
+                step_run_id=step_run_id,
+                logical_operation_id=logical_operation_id,
+                tool_name=tool_name,
+                tool_version=tool_version,
+                argument_hash=argument_hash,
+                policy_version=policy_version,
+                status=ApprovalStatus.REQUESTED,
+                reason=reason,
+                requested_at=now,
+                expires_at=expires_at,
+            )
+            await conn.execute(
+                """
+                INSERT INTO approval_requests (
+                    approval_id, run_id, step_run_id, step_id, logical_operation_id,
+                    tool_name, tool_version, argument_hash, policy_id, policy_version,
+                    summary, reason, status, requested_at, expires_at,
+                    decided_at, decided_by, decision_note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
+                """,
+                (
+                    req.approval_id,
+                    req.run_id,
+                    req.step_run_id,
+                    step_id,
+                    req.logical_operation_id,
+                    req.tool_name,
+                    req.tool_version,
+                    req.argument_hash,
+                    policy_id,
+                    req.policy_version,
+                    summary,
+                    req.reason,
+                    req.status.value,
+                    req.requested_at.isoformat(),
+                    req.expires_at.isoformat(),
+                ),
+            )
+            emitted: list[ExecutionEvent] = []
+            # Transition step to WAITING_APPROVAL if not already there.
+            scur = await conn.execute(
+                "SELECT status FROM step_runs WHERE step_run_id = ?",
+                (step_run_id,),
+            )
+            srow = await scur.fetchone()
+            await scur.close()
+            if srow is not None:
+                cur_step_status = StepStatus(str(srow["status"]))
+                if cur_step_status is not StepStatus.WAITING_APPROVAL:
+                    new_step_status = transition_step(cur_step_status, StepStatus.WAITING_APPROVAL)
+                    await conn.execute(
+                        "UPDATE step_runs SET status = ?, updated_at = ? WHERE step_run_id = ?",
+                        (new_step_status.value, now.isoformat(), step_run_id),
+                    )
+                    emitted.append(
+                        await self.events.append_in_tx(
+                            conn,
+                            run_id=run_id,
+                            correlation_id=correlation_id,
+                            event_type=EventType.STEP_WAITING_APPROVAL,
+                            step_id=step_id,
+                            step_run_id=step_run_id,
+                            logical_operation_id=logical_operation_id,
+                            payload={"approval_id": approval_id, "reason": reason},
+                            timestamp=now,
+                        )
+                    )
+            emitted.append(
+                await self.events.append_in_tx(
+                    conn,
+                    run_id=run_id,
+                    correlation_id=correlation_id,
+                    event_type=EventType.APPROVAL_REQUESTED,
+                    step_id=step_id,
+                    step_run_id=step_run_id,
+                    logical_operation_id=logical_operation_id,
+                    payload={
+                        "approval_id": approval_id,
+                        "tool_name": tool_name,
+                        "tool_version": tool_version,
+                        "argument_hash": argument_hash,
+                        "policy_id": policy_id,
+                        "policy_version": policy_version,
+                        "summary": summary,
+                        "reason": reason,
+                        "expires_at": expires_at.isoformat(),
+                    },
+                    timestamp=now,
+                )
+            )
+        rec = PersistedApprovalRecord(
+            request=req,
+            step_id=step_id,
+            policy_id=policy_id,
+            summary=summary,
+        )
+        return rec, emitted, True
+
+    async def get_approval_request(self, approval_id: str) -> PersistedApprovalRecord | None:
+        """Return a persisted approval request by ``approval_id`` or None."""
+        row = await self.db.fetch_one(
+            "SELECT * FROM approval_requests WHERE approval_id = ?",
+            (approval_id,),
+        )
+        if row is None:
+            return None
+        return self._row_to_approval_record(row)
+
+    async def find_approval_for_operation(
+        self,
+        *,
+        run_id: str,
+        step_run_id: str,
+        logical_operation_id: str,
+        argument_hash: str,
+        policy_version: str,
+    ) -> PersistedApprovalRecord | None:
+        """Find the exact approval record bound to an operation fingerprint."""
+        row = await self.db.fetch_one(
+            """
+            SELECT * FROM approval_requests
+            WHERE run_id = ?
+              AND step_run_id = ?
+              AND logical_operation_id = ?
+              AND argument_hash = ?
+              AND policy_version = ?
+            """,
+            (run_id, step_run_id, logical_operation_id, argument_hash, policy_version),
+        )
+        if row is None:
+            return None
+        return self._row_to_approval_record(row)
+
+    async def list_pending_approvals(
+        self, *, run_id: str | None = None
+    ) -> list[PersistedApprovalRecord]:
+        """List all ``REQUESTED`` approval requests, optionally filtered by run."""
+        if run_id is not None:
+            rows = await self.db.fetch_all(
+                """
+                SELECT * FROM approval_requests
+                WHERE status = ? AND run_id = ?
+                ORDER BY requested_at ASC
+                """,
+                (ApprovalStatus.REQUESTED.value, run_id),
+            )
+        else:
+            rows = await self.db.fetch_all(
+                """
+                SELECT * FROM approval_requests
+                WHERE status = ?
+                ORDER BY requested_at ASC
+                """,
+                (ApprovalStatus.REQUESTED.value,),
+            )
+        return [self._row_to_approval_record(r) for r in rows]
+
+    async def decide_approval_atomic(
+        self,
+        *,
+        approval_id: str,
+        decision: ApprovalStatus,
+        decided_by: str,
+        decision_note: str | None,
+        now: datetime,
+    ) -> PersistedApprovalRecord:
+        """Atomically record a single terminal approval decision and update step state."""
+        if decision not in {ApprovalStatus.APPROVED, ApprovalStatus.REJECTED}:
+            raise ApprovalError(
+                f"Decision must be APPROVED or REJECTED, got '{decision.value}'.",
+                code="INVALID_APPROVAL_DECISION",
+            )
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM approval_requests WHERE approval_id = ?",
+                (approval_id,),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise ApprovalError(
+                    f"Approval request '{approval_id}' not found.",
+                    code="APPROVAL_NOT_FOUND",
+                )
+            current_status = ApprovalStatus(str(row["status"]))
+            expires_at = datetime.fromisoformat(str(row["expires_at"]))
+            run_id = str(row["run_id"])
+            step_run_id = str(row["step_run_id"])
+            step_id = str(row["step_id"])
+            logical_op_id = str(row["logical_operation_id"])
+
+            # Lookup correlation_id for event emission.
+            rcur = await conn.execute(
+                "SELECT correlation_id FROM runs WHERE run_id = ?",
+                (run_id,),
+            )
+            rrow = await rcur.fetchone()
+            await rcur.close()
+            correlation_id = str(rrow["correlation_id"]) if rrow is not None else run_id
+
+            # Auto-expire if overdue before accepting an approval.
+            if current_status is ApprovalStatus.REQUESTED and now >= expires_at:
+                expired_status = transition_approval(current_status, ApprovalStatus.EXPIRED)
+                await conn.execute(
+                    """
+                    UPDATE approval_requests
+                    SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?
+                    WHERE approval_id = ?
+                    """,
+                    (
+                        expired_status.value,
+                        now.isoformat(),
+                        "runtime-expiry",
+                        "Approval request expired before decision.",
+                        approval_id,
+                    ),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO approval_decisions
+                        (decision_id, approval_id, decision, decided_by, decision_note, decided_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"dec_{uuid4().hex}",
+                        approval_id,
+                        expired_status.value,
+                        "runtime-expiry",
+                        "Approval request expired before decision.",
+                        now.isoformat(),
+                    ),
+                )
+                await self.events.append_in_tx(
+                    conn,
+                    run_id=run_id,
+                    correlation_id=correlation_id,
+                    event_type=EventType.APPROVAL_DECIDED,
+                    step_id=step_id,
+                    step_run_id=step_run_id,
+                    logical_operation_id=logical_op_id,
+                    payload={"approval_id": approval_id, "decision": expired_status.value},
+                    timestamp=now,
+                )
+                raise ApprovalError(
+                    f"Approval request '{approval_id}' expired at {expires_at.isoformat()}.",
+                    code="APPROVAL_EXPIRED",
+                )
+
+            # Enforce single-winner transition via state machine.
+            next_status = transition_approval(current_status, decision)
+
+            await conn.execute(
+                """
+                UPDATE approval_requests
+                SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?
+                WHERE approval_id = ? AND status = ?
+                """,
+                (
+                    next_status.value,
+                    now.isoformat(),
+                    decided_by,
+                    decision_note,
+                    approval_id,
+                    ApprovalStatus.REQUESTED.value,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO approval_decisions
+                    (decision_id, approval_id, decision, decided_by, decision_note, decided_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"dec_{uuid4().hex}",
+                    approval_id,
+                    next_status.value,
+                    decided_by,
+                    decision_note,
+                    now.isoformat(),
+                ),
+            )
+            await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.APPROVAL_DECIDED,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                logical_operation_id=logical_op_id,
+                payload={
+                    "approval_id": approval_id,
+                    "decision": next_status.value,
+                    "decided_by": decided_by,
+                    "decision_note": decision_note,
+                },
+                timestamp=now,
+            )
+
+            # Transition waiting step atomically so resume sees authoritative state.
+            scur = await conn.execute(
+                "SELECT status FROM step_runs WHERE step_run_id = ?",
+                (step_run_id,),
+            )
+            srow = await scur.fetchone()
+            await scur.close()
+            if srow is not None and StepStatus(str(srow["status"])) is StepStatus.WAITING_APPROVAL:
+                if next_status is ApprovalStatus.APPROVED:
+                    new_step_status = transition_step(StepStatus.WAITING_APPROVAL, StepStatus.READY)
+                    await conn.execute(
+                        "UPDATE step_runs SET status = ?, updated_at = ? WHERE step_run_id = ?",
+                        (new_step_status.value, now.isoformat(), step_run_id),
+                    )
+                    await self.events.append_in_tx(
+                        conn,
+                        run_id=run_id,
+                        correlation_id=correlation_id,
+                        event_type=EventType.STEP_READY,
+                        step_id=step_id,
+                        step_run_id=step_run_id,
+                        logical_operation_id=logical_op_id,
+                        payload={"approval_id": approval_id, "approved": True},
+                        timestamp=now,
+                    )
+                else:
+                    new_step_status = transition_step(
+                        StepStatus.WAITING_APPROVAL, StepStatus.FAILED
+                    )
+                    await conn.execute(
+                        """
+                        UPDATE step_runs
+                        SET status = ?, error_code = ?, error_message = ?, updated_at = ?
+                        WHERE step_run_id = ?
+                        """,
+                        (
+                            new_step_status.value,
+                            "APPROVAL_REJECTED",
+                            decision_note or f"Rejected by {decided_by}.",
+                            now.isoformat(),
+                            step_run_id,
+                        ),
+                    )
+                    await self.events.append_in_tx(
+                        conn,
+                        run_id=run_id,
+                        correlation_id=correlation_id,
+                        event_type=EventType.STEP_FAILED,
+                        step_id=step_id,
+                        step_run_id=step_run_id,
+                        logical_operation_id=logical_op_id,
+                        payload={
+                            "approval_id": approval_id,
+                            "error_code": "APPROVAL_REJECTED",
+                            "error_message": decision_note or f"Rejected by {decided_by}.",
+                        },
+                        timestamp=now,
+                    )
+
+            updated_cur = await conn.execute(
+                "SELECT * FROM approval_requests WHERE approval_id = ?",
+                (approval_id,),
+            )
+            updated_row = await updated_cur.fetchone()
+            await updated_cur.close()
+            assert updated_row is not None
+            return self._row_to_approval_record(updated_row)
+
+    async def expire_due_approvals(self, *, now: datetime) -> int:
+        """Mark all overdue ``REQUESTED`` approvals as ``EXPIRED`` atomically."""
+        count = 0
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT approval_id, run_id, step_run_id, step_id, logical_operation_id
+                FROM approval_requests
+                WHERE status = ? AND expires_at <= ?
+                """,
+                (ApprovalStatus.REQUESTED.value, now.isoformat()),
+            )
+            rows = await cur.fetchall()
+            await cur.close()
+            for r in rows:
+                aid = str(r["approval_id"])
+                run_id = str(r["run_id"])
+                await conn.execute(
+                    """
+                    UPDATE approval_requests
+                    SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?
+                    WHERE approval_id = ? AND status = ?
+                    """,
+                    (
+                        ApprovalStatus.EXPIRED.value,
+                        now.isoformat(),
+                        "runtime-expiry",
+                        "Approval expired.",
+                        aid,
+                        ApprovalStatus.REQUESTED.value,
+                    ),
+                )
+                await conn.execute(
+                    """
+                    INSERT OR IGNORE INTO approval_decisions
+                        (decision_id, approval_id, decision, decided_by, decision_note, decided_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"dec_{uuid4().hex}",
+                        aid,
+                        ApprovalStatus.EXPIRED.value,
+                        "runtime-expiry",
+                        "Approval expired.",
+                        now.isoformat(),
+                    ),
+                )
+                rcur = await conn.execute(
+                    "SELECT correlation_id FROM runs WHERE run_id = ?",
+                    (run_id,),
+                )
+                rrow = await rcur.fetchone()
+                await rcur.close()
+                corr_id = str(rrow["correlation_id"]) if rrow is not None else run_id
+                await self.events.append_in_tx(
+                    conn,
+                    run_id=run_id,
+                    correlation_id=corr_id,
+                    event_type=EventType.APPROVAL_DECIDED,
+                    step_id=str(r["step_id"]),
+                    step_run_id=str(r["step_run_id"]),
+                    logical_operation_id=str(r["logical_operation_id"]),
+                    payload={"approval_id": aid, "decision": ApprovalStatus.EXPIRED.value},
+                    timestamp=now,
+                )
+                count += 1
+        return count
+
+    async def mark_step_failed_without_attempt(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str,
+        error_code: str,
+        error_message: str,
+    ) -> ExecutionEvent:
+        """Atomically fail a step prior to dispatch (e.g., policy denial)."""
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT step_run_id, logical_operation_id, status FROM step_runs "
+                "WHERE run_id = ? AND step_id = ?",
+                (run_id, step_id),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(
+                    f"Step '{step_id}' not found for run '{run_id}'.",
+                    code="STEP_NOT_FOUND",
+                )
+            step_run_id = str(row["step_run_id"])
+            logical_op_id = str(row["logical_operation_id"])
+            new_status = transition_step(StepStatus(str(row["status"])), StepStatus.FAILED)
+            await conn.execute(
+                """
+                UPDATE step_runs
+                SET status = ?, error_code = ?, error_message = ?, updated_at = ?
+                WHERE step_run_id = ?
+                """,
+                (
+                    new_status.value,
+                    error_code,
+                    error_message,
+                    now.isoformat(),
+                    step_run_id,
+                ),
+            )
+            return await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.STEP_FAILED,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                logical_operation_id=logical_op_id,
+                payload={"error_code": error_code, "error_message": error_message},
+                timestamp=now,
+            )

@@ -24,7 +24,14 @@ from agentruntime.models import (
     StepType,
     WorkflowDefinition,
 )
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools import FunctionRegistry, HandlerExecutionError, ToolRegistry
+
+_TEST_ALLOW_ALL = SecurityPolicy(
+    policy_id="test-allow-all",
+    version="1.0.0",
+    rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+)
 
 
 def _fn_step(
@@ -83,7 +90,7 @@ def _assert_events_well_formed(result: Any) -> None:
 async def test_01_single_step_workflow() -> None:
     funcs = FunctionRegistry()
     funcs.register("math.double", lambda inp: {"value": inp["x"] * 2})
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
 
     wf = _wf(_fn_step("s1", "math.double", inputs={"x": 21}, outputs=("value",)))
     result = await engine.run(wf)
@@ -134,7 +141,7 @@ async def test_02_linear_three_step_workflow_and_output_propagation() -> None:
         ),
     )
 
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
     result = await engine.run(wf, inputs={"seed": 4})
 
     assert result.status is RunStatus.SUCCEEDED
@@ -194,7 +201,7 @@ async def test_03_diamond_dependency_graph_with_isolation() -> None:
         ),
     )
 
-    result = await ExecutionEngine(function_registry=funcs).run(wf)
+    result = await ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL).run(wf)
     assert result.status is RunStatus.SUCCEEDED
     assert result.outputs["root"]["items"] == (1, 2, 3)
     assert result.outputs["left"]["left_sum"] == 1005
@@ -236,7 +243,9 @@ async def test_04_and_15_and_16_independent_branches_bounded_concurrency_no_dup(
         max_concurrency=max_limit,
     )
 
-    engine = ExecutionEngine(function_registry=funcs, max_concurrency=max_limit)
+    engine = ExecutionEngine(
+        function_registry=funcs, max_concurrency=max_limit, security_policy=_TEST_ALLOW_ALL
+    )
     run_task = asyncio.create_task(engine.run(wf))
 
     # Wait until exactly max_limit tasks are concurrently inside worker.
@@ -271,7 +280,7 @@ async def test_06_missing_required_output_fails_downstream() -> None:
         ),
     )
 
-    result = await ExecutionEngine(function_registry=funcs).run(wf)
+    result = await ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL).run(wf)
     assert result.status is RunStatus.FAILED
     assert result.step_statuses["producer"] is StepStatus.SUCCEEDED
     assert result.step_statuses["consumer"] is StepStatus.FAILED
@@ -288,7 +297,7 @@ async def test_07_invalid_output_schema_fails_step() -> None:
     funcs.register("s.bad_out", lambda _inp: {"count": "not-an-int"}, output_model=OutModel)
 
     wf = _wf(_fn_step("s1", "s.bad_out", outputs=("count",)))
-    result = await ExecutionEngine(function_registry=funcs).run(wf)
+    result = await ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL).run(wf)
 
     assert result.status is RunStatus.FAILED
     assert result.step_statuses["s1"] is StepStatus.FAILED
@@ -310,7 +319,9 @@ async def test_08_and_09_registry_unknown_and_duplicate() -> None:
         tools.register("t.a", lambda _inp: {})
     assert exc_tdup.value.code == "DUPLICATE_TOOL"
 
-    engine = ExecutionEngine(function_registry=funcs, tool_registry=tools)
+    engine = ExecutionEngine(
+        function_registry=funcs, tool_registry=tools, security_policy=_TEST_ALLOW_ALL
+    )
     wf = _wf(_fn_step("s1", "fn.missing"))
     with pytest.raises(WorkflowValidationError) as exc_missing:
         await engine.run(wf)
@@ -344,7 +355,7 @@ async def test_10_11_12_13_14_failure_propagation_preserves_independent_branch()
         _fn_step("independent_ok", "ok", inputs={"x": 99}, outputs=("val",)),
     )
 
-    result = await ExecutionEngine(function_registry=funcs).run(wf)
+    result = await ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL).run(wf)
     assert result.status is RunStatus.FAILED
     assert result.step_statuses["fail_root"] is StepStatus.FAILED
     assert result.step_statuses["blocked_child"] is StepStatus.SKIPPED
@@ -390,7 +401,7 @@ async def test_17_18_async_and_blocking_sync_do_not_block_event_loop() -> None:
             loop_ticks += 1
             await asyncio.sleep(0.005)
 
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
     run_res, _ = await asyncio.gather(engine.run(wf), ticker())
 
     assert run_res.status is RunStatus.SUCCEEDED
@@ -433,7 +444,7 @@ async def test_23_sequential_and_parallel_produce_equivalent_results() -> None:
             max_concurrency=conc,
         )
 
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
     seq = await engine.run(make_wf(1))
     par = await engine.run(make_wf(4))
 
@@ -448,7 +459,7 @@ async def test_23_sequential_and_parallel_produce_equivalent_results() -> None:
 async def test_24_repeated_engine_runs_do_not_leak_state() -> None:
     funcs = FunctionRegistry()
     funcs.register("echo", lambda inp: {"v": inp["v"]})
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
 
     r1 = await engine.run(_wf(_fn_step("s1", "echo", outputs=("v",))), inputs={"v": "first"})
     r2 = await engine.run(_wf(_fn_step("s1", "echo", outputs=("v",))), inputs={"v": "second"})
@@ -462,7 +473,7 @@ async def test_24_repeated_engine_runs_do_not_leak_state() -> None:
 
 @pytest.mark.unit
 async def test_25_unsupported_agent_node_rejected_before_execution() -> None:
-    engine = ExecutionEngine()
+    engine = ExecutionEngine(security_policy=_TEST_ALLOW_ALL)
     wf = _wf(StepDefinition(id="agent_1", type=StepType.AGENT, provider="mock"))
     with pytest.raises(WorkflowValidationError) as exc_info:
         await engine.run(wf)
@@ -482,7 +493,7 @@ async def test_26_controlled_shutdown_cancels_cleanly() -> None:
     funcs = FunctionRegistry()
     funcs.register("stall", stall)
 
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
     task = asyncio.create_task(engine.run(_wf(_fn_step("slow", "stall", outputs=("done",)))))
     await asyncio.wait_for(started.wait(), timeout=2.0)
 
@@ -507,7 +518,7 @@ async def test_non_json_or_non_finite_output_rejected_as_structured_failure(
     funcs = FunctionRegistry()
     funcs.register("bad_out", lambda _inp: {"value": bad_value})
 
-    engine = ExecutionEngine(function_registry=funcs)
+    engine = ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL)
     result = await engine.run(_wf(_fn_step("s1", "bad_out", outputs=("value",))))
     assert result.status is RunStatus.FAILED
     assert result.step_statuses["s1"] is StepStatus.FAILED

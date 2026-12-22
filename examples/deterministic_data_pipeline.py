@@ -41,7 +41,14 @@ from agentruntime.models import (
 )
 from agentruntime.models.common import deep_thaw
 from agentruntime.persistence import SQLiteDatabase, SQLitePersistence
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools import FunctionRegistry
+
+_TEST_ALLOW_ALL = SecurityPolicy(
+    policy_id="test-allow-all",
+    version="1.0.0",
+    rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+)
 
 
 def build_registry(
@@ -261,6 +268,7 @@ async def main() -> None:
                 function_registry=build_registry(call_log=args.call_log),
                 max_concurrency=4,
                 persistence=persistence,
+                security_policy=_TEST_ALLOW_ALL,
             )
             res = await engine.resume(args.resume)
             report = await db.verify_integrity()
@@ -287,6 +295,7 @@ async def main() -> None:
         engine = ExecutionEngine(
             function_registry=build_registry(call_log=args.call_log),
             max_concurrency=4,
+            security_policy=_TEST_ALLOW_ALL,
         )
         await _run_and_report(engine, wf)
         return
@@ -301,6 +310,7 @@ async def main() -> None:
             ),
             max_concurrency=4,
             persistence=persistence,
+            security_policy=_TEST_ALLOW_ALL,
         )
         if args.crash_in_step is not None:
             sample_rows = [

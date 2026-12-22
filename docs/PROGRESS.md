@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 5 — Reliability middleware, deadlines and idempotency
-- Overall progress: 6 / 14 mandatory stages verified (Stages 0, 1, 2, 3, 4, 5)
+- Current stage: Stage 6 — Security policy engine and persistent human approval gates
+- Overall progress: 7 / 14 mandatory stages verified (Stages 0, 1, 2, 3, 4, 5, 6)
 - Current branch: `main`
-- Last verified commit: `c636191` (Stage 5)
+- Last verified commit: `98559e1` (Stage 5 closure)
 - Last verification date: 2026-12-23
 
 ## Completed stages
@@ -17,7 +17,8 @@
 | 2 | PASS | `7a1324d` (+ fix `f0caccd`) | `pytest` (261 passed), `ruff check`, `ruff format --check`, `mypy --strict` (18 source files) |
 | 3 | PASS | `732bbc8` | `pytest` (284 passed), `ruff check`, `ruff format --check`, `mypy --strict` (26 source files) |
 | 4 | PASS | `dad413a` | `pytest` (292 passed; 8 recovery), `ruff check`, `ruff format --check`, `mypy --strict` (31 source files), subprocess crash/resume demo verified |
-| 5 | PASS | `c636191` | `pytest` (309 passed; 17 reliability), `ruff check`, `ruff format --check`, `mypy --strict` (34 source files), `examples/reliability_demos.py` verified |
+| 5 | PASS | `c636191` (+ closure `98559e1`) | `pytest` (309 passed; 17 reliability), `ruff check`, `ruff format --check`, `mypy --strict` (34 source files), `examples/reliability_demos.py` verified |
+| 6 | PASS | Pending | `pytest` (323 passed; 14 security), `ruff check`, `ruff format --check`, `mypy --strict` (42 source files), `examples/security_demos.py` verified |
 
 ## Current implementation
 
@@ -28,18 +29,25 @@
   - Stage 3 SQLite persistence (`aiosqlite`, WAL + `synchronous=FULL` + `foreign_keys=ON` + `busy_timeout=5000`), transactional migrations (`v001_initial`, `v002_recovery`, `v003_reliability`), `DatabaseOwnerLock`, event store, checksum-verified checkpoints, typed repositories.
   - Stage 4 crash recovery & resumable execution: handler manifests (`run_handler_manifests`), recovery decisions (`recovery_decisions`), authoritative state reconstruction (`core/reconstruction.py`), trusted reconciliation contract (`reliability/reconciliation.py`), `RecoveryManager` (`reliability/recovery.py`), `engine.inspect_run()` / `list_interrupted_runs()` / `recover()` / `resume()`, full durable recovery event trail, and real subprocess crash tests (C01–C14).
   - Stage 5 reliability middleware, deadlines & idempotency: typed error taxonomy (`reliability/errors.py`), bounded exponential backoff + jitter + RFC 7231 `Retry-After` parsing (`reliability/retry.py`), bounded reconciliation helper (`reconcile_with_bounds` with `PENDING`/`UNAVAILABLE`), persistent `run_submissions`, `operation_ledger`, `retry_schedules`, and `step_deadlines` tables (`v003_reliability.py`), atomic run-submission idempotency (`engine.run(..., idempotency_key=...)`), durable cooperative cancellation (`engine.cancel(...)`), retry slot release during waits, strict `max_attempts` enforcement across retries and recovery attempts, and offline reliability demonstrations (`examples/reliability_demos.py`).
+  - Stage 6 security policy engine & persistent human approval gates: typed versioned default-deny `SecurityPolicy`/`PolicyRule` (`security/policies.py`), deterministic `PolicyEvaluator` with explicit precedence (`security/evaluator.py`), restricted `FilesystemGuard` with canonical root/UNC/prefix/size enforcement (`security/filesystem.py`), centralized `redact_value`/`redact_text`/`redact_exception` (`security/redaction.py`), argument/result size enforcement (`security/permissions.py`), durable approval binding verification & trusted operator `ApprovalService` (`security/approvals.py`), `v004_security` migration (`policy_versions`, `approval_requests`, `approval_decisions`, `authorization_audit_records`), single scheduler authorization pipeline with `READY -> FAILED` pre-dispatch denial and `WAITING_APPROVAL` slot release, trusted operator methods on `ExecutionEngine`, and offline security demos (`examples/security_demos.py`).
 - Partially implemented capabilities: None.
-- Missing capabilities: Stages 6–14 (security/approvals, LLM providers/agent loop, MCP, observability/replay, SDK/CLI/API, YAML, fault injection/benchmarks, release, optional dashboard).
+- Missing capabilities: Stages 7–14 (LLM providers/agent loop, MCP, observability/replay, SDK/CLI/API, YAML, fault injection/benchmarks, release, optional dashboard).
 
 ## Verification results
 
-- Unit + Integration + Recovery tests: 309 passed, 0 failed, 0 skipped (`uv run pytest -q`)
+- Unit + Integration + Recovery + Security tests: 323 passed, 0 failed, 0 skipped (`uv run pytest -q`)
+- Stage 6 security tests (`tests/security/test_security_and_approvals.py`): 14 passed, covering default-deny, explicit deny/approval/allow precedence, workflow `allowed_tools`, argument restrictions, zero invocations on denial, function-step side-effect policy enforcement, persistent approval lifecycle & parallel independent branches, rejection blocking downstream steps, binding mismatch (args/version/policy) & expiry, concurrent single-winner decisions, real subprocess restart & cancellation while waiting for approval, retry-with-approval policy gating, filesystem root/prefix/traversal/UNC/write/size checks, nested/header/token/exception redaction, oversized result rejection, adversarial prompt-injection tool output, and `examples/security_demos.py`.
 - Stage 5 reliability tests (`tests/integration/test_reliability_middleware.py`): 17 passed, covering backoff/jitter/overflow, `Retry-After` (delay-seconds + HTTP-date + invalid rejection), non-idempotent transient rejection, message-text-agnostic classification, retry schedule persistence, slot release while waiting, `max_attempts` enforcement on recovery, attempt timeouts, operation deadlines, non-idempotent timeout -> `UNKNOWN_OUTCOME`, run-submission dedup/conflict/concurrency/restart, cooperative external idempotency ledger, bounded reconciliation timeouts, durable cooperative cancellation, and `examples/reliability_demos.py`.
 - Recovery tests: 8 passed (`uv run pytest -m recovery -v`).
 - Security tests: Not yet applicable (Stage 6+)
 - Lint: `uv run ruff check .` — All checks passed
 - Format: `uv run ruff format --check .` — 56 files already formatted
-- Type checking: `uv run mypy src/agentruntime` — Success: no issues found in 34 source files
+- Type checking: `uv run mypy src/agentruntime` — Success: no issues found in 42 source files
+- Stage 6 security demos (`uv run python examples/security_demos.py`):
+  - Demo A (authorized read): `succeeded`, `invocations=1`, `audit_decision=allow`
+  - Demo B (persistent approval before write): `waiting_approval` -> `succeeded`, `written_after_approval_only=true`, `invocations=1`
+  - Demo C (denied op): `failed`, `invocations=0`, `error_code=POLICY_DENIED`
+  - Demo D (modified approved args): `mismatch_code=APPROVAL_ARGUMENT_MISMATCH`
 - Stage 5 demos (`uv run python examples/reliability_demos.py`):
   - Demo A (transient failure): `succeeded`, `attempts=3`, `retry_schedule_count=2`
   - Demo B (cooperative idempotent effect): `succeeded`, `attempts=2`, `external_effects=1`, stable `logical_operation_id`
@@ -64,7 +72,9 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
 - Stage 5 `examples/reliability_demos.py` (Demos A+B+C combined): completed in `< 1s` end-to-end offline with `1` external effect in Demo B and `0` unsafe retries in Demo C.
 - Stage 5 reliability closure benchmark (Windows 11, Python 3.11.9, SQLite `WAL`/`FULL`, `n=10`): `compute_backoff_delay` avg `9.27 µs`; idempotent first run median `73.22 ms` (min `69.01`, max `107.68`); duplicate submission lookup median `14.37 ms` (min `13.61`, max `15.42`); DB size `221,184 bytes`; peak traced Python allocations `311.6 KB`.
 
+- Stage 6 security benchmark (Windows 11, Python 3.11.9, SQLite `WAL`/`FULL`): `PolicyEvaluator.evaluate()` avg `7.46 µs` (`n=1000`); approval-creating run median `53.36 ms` (min `51.53`, max `87.82`, `n=5`); atomic approval decision median `10.13 ms` (min `9.61`, max `14.15`, `n=5`); DB size `270,336 bytes`; peak traced Python allocations `245.3 KB`.
+
 ## Next actions
 
-- Next required feature: Stage 6 — Security policy engine and persistent human approval gates.
-- Dependencies: Stage 5 complete and approved.
+- Next required feature: Stage 7 — Model providers, bounded agent execution loop, and runtime budgets.
+- Dependencies: Stage 6 complete and approved.

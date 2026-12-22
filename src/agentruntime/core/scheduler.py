@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from agentruntime.core.context import ExecutionResult, InMemoryRunContext, StepErrorRecord
-from agentruntime.models.common import deep_thaw, sha256_hex
+from agentruntime.exceptions import ApprovalError, PolicyError
+from agentruntime.models.approval import ApprovalStatus
+from agentruntime.models.common import canonical_json, deep_thaw, sha256_hex
 from agentruntime.models.events import EventType
 from agentruntime.models.execution import RunStatus, StepAttempt, StepStatus
 from agentruntime.models.tool import SideEffectCategory
-from agentruntime.models.workflow import StepDefinition, StepType
+from agentruntime.models.workflow import ApprovalRequirement, StepDefinition, StepType
 from agentruntime.reliability.errors import (
     ErrorCategory,
     classify_exception,
@@ -23,6 +26,11 @@ from agentruntime.reliability.retry import (
     SystemClock,
     evaluate_retry_policy,
 )
+from agentruntime.security.approvals import verify_approval_binding
+from agentruntime.security.evaluator import AuthorizationRequest, PolicyEvaluator
+from agentruntime.security.permissions import build_redacted_summary, validate_result_size
+from agentruntime.security.policies import PolicyDecision, SecurityPolicy, default_deny_policy
+from agentruntime.security.redaction import redact_text
 from agentruntime.tools.registry import (
     FunctionRegistry,
     HandlerExecutionError,
@@ -57,6 +65,8 @@ class DAGScheduler:
         persistence: SQLitePersistence | None = None,
         clock: Clock | None = None,
         rng: RandomSource | None = None,
+        security_policy: SecurityPolicy | None = None,
+        extra_secrets: Sequence[str] = (),
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -66,6 +76,11 @@ class DAGScheduler:
         self._persistence = persistence
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._rng: RandomSource = rng if rng is not None else DefaultRandomSource()
+        self._policy: SecurityPolicy = (
+            security_policy if security_policy is not None else default_deny_policy()
+        )
+        self._evaluator = PolicyEvaluator(self._policy)
+        self._extra_secrets: tuple[str, ...] = tuple(extra_secrets)
 
     def _get_step_metadata(
         self,
@@ -178,6 +193,7 @@ class DAGScheduler:
         attempt: StepAttempt,
         *,
         effective_timeout: float | None,
+        max_result_bytes: int | None = None,
     ) -> dict[str, Any]:
         arguments = self._build_step_arguments(step, ctx)
         handler_name, handler_version, side_effect = self._get_step_metadata(step)
@@ -251,8 +267,21 @@ class DAGScheduler:
         if effective_timeout is not None:
             if effective_timeout <= 0.0:
                 raise TimeoutError("Remaining operation/workflow deadline exceeded.")
-            return await asyncio.wait_for(coro, timeout=effective_timeout)
-        return await coro
+            result = await asyncio.wait_for(coro, timeout=effective_timeout)
+        else:
+            result = await coro
+        limit_bytes = (
+            max_result_bytes if max_result_bytes is not None else self._policy.max_result_bytes
+        )
+        try:
+            validate_result_size(result, limit_bytes)
+        except PolicyError as exc:
+            raise HandlerExecutionError(
+                exc.message,
+                code=exc.code,
+                details=exc.details,
+            ) from exc
+        return result
 
     async def _transition_run(
         self,
@@ -442,6 +471,294 @@ class DAGScheduler:
             return True
         return False
 
+    async def _fail_step_without_attempt(
+        self,
+        ctx: InMemoryRunContext,
+        step_id: str,
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> None:
+        sanitized_msg = redact_text(error_message, extra_secrets=self._extra_secrets)
+        committed = None
+        if self._persistence is not None:
+            committed = await self._persistence.mark_step_failed_without_attempt(
+                run_id=ctx.run_id,
+                correlation_id=ctx.correlation_id,
+                step_id=step_id,
+                error_code=error_code,
+                error_message=sanitized_msg,
+            )
+        ctx.mark_step_failed_without_attempt(
+            step_id,
+            error_code=error_code,
+            error_message=sanitized_msg,
+            committed_event=committed,
+        )
+
+    async def _authorize_step_dispatch(
+        self,
+        step: StepDefinition,
+        ctx: InMemoryRunContext,
+    ) -> tuple[bool, int | None]:
+        """Run the single authorization pipeline before dispatching ``step``.
+
+        Returns ``(authorized_to_dispatch, max_result_bytes)``.
+        When returning ``(False, None)``, the step has already been transitioned
+        to ``FAILED`` or ``WAITING_APPROVAL`` with durable audit events recorded.
+        """
+        step_exec = ctx.step_executions[step.id]
+        handler_name, handler_version, side_effect = self._get_step_metadata(step)
+        try:
+            arguments = self._build_step_arguments(step, ctx)
+            argument_hash = sha256_hex(arguments)
+        except (HandlerExecutionError, TypeError, ValueError) as exc:
+            await self._fail_step_without_attempt(
+                ctx,
+                step.id,
+                error_code=exc.code if isinstance(exc, HandlerExecutionError) else "INVALID_ARGS",
+                error_message=str(exc),
+            )
+            return False, None
+
+        is_retry = step_exec.attempt_count > 0
+        auth_req = AuthorizationRequest(
+            workflow_name=ctx.workflow.name,
+            step_id=step.id,
+            step_type=step.type,
+            handler_name=handler_name,
+            handler_version=handler_version,
+            side_effect=side_effect,
+            arguments=arguments,
+            argument_hash=argument_hash,
+            workflow_allowed_tools=step.allowed_tools,
+            is_retry=is_retry,
+        )
+        eval_result = self._evaluator.evaluate(auth_req)
+        summary = build_redacted_summary(handler_name, arguments, extra_secrets=self._extra_secrets)
+        effective_decision = eval_result.decision
+        effective_reason = eval_result.reason
+        if (
+            effective_decision is PolicyDecision.ALLOW
+            and step.approval is ApprovalRequirement.REQUIRED
+        ):
+            effective_decision = PolicyDecision.REQUIRE_APPROVAL
+            effective_reason = f"Step '{step.id}' explicitly requires human approval."
+
+        approval_id_for_audit: str | None = None
+        if self._persistence is not None:
+            await self._persistence.upsert_policy_version(
+                policy_id=self._policy.policy_id,
+                policy_version=eval_result.policy_version,
+                policy_hash=eval_result.policy_hash,
+                rules_json=canonical_json(self._policy.model_dump(mode="json")),
+            )
+
+        if effective_decision is PolicyDecision.DENY:
+            if self._persistence is not None:
+                _aud, audit_evt = await self._persistence.record_authorization_audit(
+                    run_id=ctx.run_id,
+                    correlation_id=ctx.correlation_id,
+                    step_id=step.id,
+                    step_run_id=step_exec.step_run_id,
+                    logical_operation_id=step_exec.logical_operation_id,
+                    handler_name=handler_name,
+                    handler_version=handler_version,
+                    argument_hash=argument_hash,
+                    policy_id=eval_result.policy_id,
+                    policy_version=eval_result.policy_version,
+                    decision=effective_decision.value,
+                    rule_id=eval_result.rule_id,
+                    reason=effective_reason,
+                    approval_id=None,
+                    redacted_summary=summary,
+                )
+                ctx.record_committed_event(audit_evt)
+            else:
+                ctx.emit_event(
+                    EventType.POLICY_EVALUATED,
+                    step_id=step.id,
+                    payload={
+                        "handler_name": handler_name,
+                        "decision": effective_decision.value,
+                        "rule_id": eval_result.rule_id,
+                        "reason": effective_reason,
+                        "redacted_summary": summary,
+                    },
+                )
+            await self._fail_step_without_attempt(
+                ctx,
+                step.id,
+                error_code="POLICY_DENIED",
+                error_message=effective_reason,
+            )
+            return False, None
+
+        if effective_decision is PolicyDecision.REQUIRE_APPROVAL:
+            if self._persistence is None:
+                await self._fail_step_without_attempt(
+                    ctx,
+                    step.id,
+                    error_code="APPROVAL_PERSISTENCE_REQUIRED",
+                    error_message=(
+                        f"Step '{step.id}' requires human approval, which requires "
+                        "SQLite persistence."
+                    ),
+                )
+                return False, None
+
+            existing = await self._persistence.find_approval_for_operation(
+                run_id=ctx.run_id,
+                step_run_id=step_exec.step_run_id,
+                logical_operation_id=step_exec.logical_operation_id,
+                argument_hash=argument_hash,
+                policy_version=eval_result.policy_version,
+            )
+            now = self._clock.now()
+            if existing is not None:
+                approval_id_for_audit = existing.request.approval_id
+                status = existing.request.status
+                if status is ApprovalStatus.APPROVED:
+                    try:
+                        verify_approval_binding(
+                            existing.request,
+                            run_id=ctx.run_id,
+                            step_run_id=step_exec.step_run_id,
+                            logical_operation_id=step_exec.logical_operation_id,
+                            tool_name=handler_name,
+                            tool_version=handler_version,
+                            argument_hash=argument_hash,
+                            policy_version=eval_result.policy_version,
+                            now=now,
+                        )
+                    except ApprovalError as exc:
+                        await self._fail_step_without_attempt(
+                            ctx,
+                            step.id,
+                            error_code=exc.code,
+                            error_message=exc.message,
+                        )
+                        return False, None
+                    if is_retry and not eval_result.allow_retry_with_approval:
+                        await self._fail_step_without_attempt(
+                            ctx,
+                            step.id,
+                            error_code="APPROVAL_RETRY_NOT_ALLOWED",
+                            error_message=(
+                                "Approved operation failed and policy does not permit "
+                                "retrying under the same approval."
+                            ),
+                        )
+                        return False, None
+                elif status is ApprovalStatus.REJECTED:
+                    await self._fail_step_without_attempt(
+                        ctx,
+                        step.id,
+                        error_code="APPROVAL_REJECTED",
+                        error_message=existing.request.decision_note or "Approval was rejected.",
+                    )
+                    return False, None
+                elif status is ApprovalStatus.EXPIRED or now >= existing.request.expires_at:
+                    if status is ApprovalStatus.REQUESTED:
+                        await self._persistence.expire_due_approvals(now=now)
+                    await self._fail_step_without_attempt(
+                        ctx,
+                        step.id,
+                        error_code="APPROVAL_EXPIRED",
+                        error_message=(
+                            f"Approval '{existing.request.approval_id}' expired before dispatch."
+                        ),
+                    )
+                    return False, None
+                else:
+                    # Still REQUESTED and not expired: keep waiting without duplicating request.
+                    ctx.mark_step_waiting_approval(
+                        step.id,
+                        approval_id=existing.request.approval_id,
+                        reason=effective_reason,
+                        committed_events=[],
+                    )
+                    return False, None
+            else:
+                expires_at = now + timedelta(seconds=eval_result.approval_ttl_seconds)
+                _aud, audit_evt = await self._persistence.record_authorization_audit(
+                    run_id=ctx.run_id,
+                    correlation_id=ctx.correlation_id,
+                    step_id=step.id,
+                    step_run_id=step_exec.step_run_id,
+                    logical_operation_id=step_exec.logical_operation_id,
+                    handler_name=handler_name,
+                    handler_version=handler_version,
+                    argument_hash=argument_hash,
+                    policy_id=eval_result.policy_id,
+                    policy_version=eval_result.policy_version,
+                    decision=effective_decision.value,
+                    rule_id=eval_result.rule_id,
+                    reason=effective_reason,
+                    approval_id=None,
+                    redacted_summary=summary,
+                )
+                ctx.record_committed_event(audit_evt)
+                rec, emitted, _created = await self._persistence.create_or_get_approval_request(
+                    run_id=ctx.run_id,
+                    step_run_id=step_exec.step_run_id,
+                    step_id=step.id,
+                    logical_operation_id=step_exec.logical_operation_id,
+                    tool_name=handler_name,
+                    tool_version=handler_version,
+                    argument_hash=argument_hash,
+                    policy_id=eval_result.policy_id,
+                    policy_version=eval_result.policy_version,
+                    summary=summary,
+                    reason=effective_reason,
+                    expires_at=expires_at,
+                    correlation_id=ctx.correlation_id,
+                    requested_at=now,
+                )
+                ctx.mark_step_waiting_approval(
+                    step.id,
+                    approval_id=rec.request.approval_id,
+                    reason=effective_reason,
+                    committed_events=emitted,
+                )
+                return False, None
+
+        # Record audit event for ALLOW (or approved REQUIRE_APPROVAL).
+        if self._persistence is not None:
+            _aud, audit_evt = await self._persistence.record_authorization_audit(
+                run_id=ctx.run_id,
+                correlation_id=ctx.correlation_id,
+                step_id=step.id,
+                step_run_id=step_exec.step_run_id,
+                logical_operation_id=step_exec.logical_operation_id,
+                handler_name=handler_name,
+                handler_version=handler_version,
+                argument_hash=argument_hash,
+                policy_id=eval_result.policy_id,
+                policy_version=eval_result.policy_version,
+                decision=PolicyDecision.ALLOW.value
+                if approval_id_for_audit is not None
+                else effective_decision.value,
+                rule_id=eval_result.rule_id,
+                reason=effective_reason,
+                approval_id=approval_id_for_audit,
+                redacted_summary=summary,
+            )
+            ctx.record_committed_event(audit_evt)
+        else:
+            ctx.emit_event(
+                EventType.POLICY_EVALUATED,
+                step_id=step.id,
+                payload={
+                    "handler_name": handler_name,
+                    "decision": effective_decision.value,
+                    "rule_id": eval_result.rule_id,
+                    "reason": effective_reason,
+                    "redacted_summary": summary,
+                },
+            )
+        return True, eval_result.max_result_bytes
+
     async def execute(self, ctx: InMemoryRunContext, *, resuming: bool = False) -> ExecutionResult:
         """Execute all schedulable steps in ``ctx`` until completion or termination."""
         steps_by_id: dict[str, StepDefinition] = {step.id: step for step in ctx.workflow.steps}
@@ -458,7 +775,12 @@ class DAGScheduler:
             for sid, rec in persisted_deadlines.items():
                 ctx.step_operation_deadlines[sid] = rec.operation_deadline_at
 
-        if not resuming or ctx.run_status is RunStatus.PENDING:
+        if not resuming or ctx.run_status in {
+            RunStatus.PENDING,
+            RunStatus.WAITING_APPROVAL,
+            RunStatus.WAITING_RETRY,
+            RunStatus.WAITING_RECONCILIATION,
+        }:
             await self._transition_run(
                 ctx,
                 RunStatus.RUNNING,
@@ -572,6 +894,11 @@ class DAGScheduler:
                             and step.id not in claimed
                         ):
                             claimed.add(step.id)
+                            authorized, max_res_bytes = await self._authorize_step_dispatch(
+                                step, ctx
+                            )
+                            if not authorized:
+                                continue
                             await self._ensure_step_deadlines(step, ctx)
                             now_dispatch = self._clock.now()
                             eff_timeout = self._compute_effective_timeout(
@@ -584,6 +911,7 @@ class DAGScheduler:
                                     ctx,
                                     attempt,
                                     effective_timeout=eff_timeout,
+                                    max_result_bytes=max_res_bytes,
                                 ),
                                 name=f"agentruntime:{ctx.run_id}:{step.id}",
                             )
@@ -602,6 +930,7 @@ class DAGScheduler:
                             StepStatus.PENDING,
                             StepStatus.READY,
                             StepStatus.WAITING_RETRY,
+                            StepStatus.WAITING_APPROVAL,
                         }:
                             await self._mark_step_cancelled(ctx, step.id)
                     await self._transition_run(
@@ -716,7 +1045,9 @@ class DAGScheduler:
                                 step_id,
                                 attempt,
                                 error_code=fail_code,
-                                error_message=classified.message,
+                                error_message=redact_text(
+                                    classified.message, extra_secrets=self._extra_secrets
+                                ),
                             )
                     else:
                         await self._complete_step_succeeded(ctx, step_id, attempt, output)
@@ -729,6 +1060,16 @@ class DAGScheduler:
                     RunStatus.SUCCEEDED,
                     event_type=EventType.RUN_COMPLETED,
                     payload={"step_count": len(steps_by_id)},
+                )
+            elif any(status is StepStatus.WAITING_APPROVAL for status in statuses.values()):
+                waiting_steps = [
+                    sid for sid, st in statuses.items() if st is StepStatus.WAITING_APPROVAL
+                ]
+                await self._transition_run(
+                    ctx,
+                    RunStatus.WAITING_APPROVAL,
+                    event_type=EventType.RUN_WAITING_APPROVAL,
+                    payload={"waiting_approval_steps": waiting_steps},
                 )
             elif any(status is StepStatus.UNKNOWN_OUTCOME for status in statuses.values()):
                 unknown_steps = [

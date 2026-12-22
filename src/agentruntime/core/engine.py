@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -19,10 +19,17 @@ from agentruntime.models.workflow import StepType, WorkflowDefinition
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
 
 if TYPE_CHECKING:
-    from agentruntime.persistence.repositories import RunInspection, SQLitePersistence
+    from agentruntime.persistence.repositories import (
+        AuthorizationAuditRecord,
+        PersistedApprovalRecord,
+        RunInspection,
+        SQLitePersistence,
+    )
     from agentruntime.reliability.reconciliation import ReconciliationAdapter
     from agentruntime.reliability.recovery import RecoveryReport
     from agentruntime.reliability.retry import Clock, RandomSource
+    from agentruntime.security.evaluator import AuthorizationRequest, EvaluationResult
+    from agentruntime.security.policies import SecurityPolicy
 
 
 class ExecutionEngine:
@@ -49,6 +56,8 @@ class ExecutionEngine:
         reconcilers: Mapping[str, ReconciliationAdapter] | None = None,
         clock: Clock | None = None,
         rng: RandomSource | None = None,
+        security_policy: SecurityPolicy | None = None,
+        extra_secrets: Sequence[str] = (),
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -59,6 +68,13 @@ class ExecutionEngine:
         self._reconcilers: dict[str, ReconciliationAdapter] = dict(reconcilers or {})
         self._clock = clock
         self._rng = rng
+        if security_policy is None:
+            from agentruntime.security.policies import default_deny_policy
+
+            self._security_policy: SecurityPolicy = default_deny_policy()
+        else:
+            self._security_policy = security_policy
+        self._extra_secrets: tuple[str, ...] = tuple(extra_secrets)
         self._active = False
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
@@ -90,6 +106,64 @@ class ExecutionEngine:
     async def inspect_run(self, run_id: str) -> RunInspection:
         """Read-only inspection of a persisted run without executing handlers."""
         return await self._require_persistence().inspect_run(run_id)
+
+    # ------------------------------------------------------------------
+    # Stage 6: Trusted local operator interfaces for policies & approvals
+    # ------------------------------------------------------------------
+
+    def evaluate_policy(self, request: AuthorizationRequest) -> EvaluationResult:
+        """Evaluate ``request`` against the engine's trusted ``SecurityPolicy``."""
+        from agentruntime.security.evaluator import PolicyEvaluator
+
+        return PolicyEvaluator(self._security_policy).evaluate(request)
+
+    async def list_pending_approvals(
+        self, *, run_id: str | None = None
+    ) -> list[PersistedApprovalRecord]:
+        """List pending human approval requests (trusted operator interface)."""
+        from agentruntime.security.approvals import ApprovalService
+
+        return await ApprovalService(self._require_persistence()).list_pending(run_id=run_id)
+
+    async def get_approval(self, approval_id: str) -> PersistedApprovalRecord | None:
+        """Inspect a single persisted approval request (trusted operator interface)."""
+        from agentruntime.security.approvals import ApprovalService
+
+        return await ApprovalService(self._require_persistence()).get(approval_id)
+
+    async def approve_request(
+        self,
+        approval_id: str,
+        *,
+        decided_by: str,
+        note: str | None = None,
+    ) -> PersistedApprovalRecord:
+        """Atomically approve a pending request (trusted operator interface)."""
+        from agentruntime.security.approvals import ApprovalService
+
+        now = self._clock.now() if self._clock is not None else None
+        return await ApprovalService(self._require_persistence()).approve(
+            approval_id, decided_by=decided_by, note=note, now=now
+        )
+
+    async def reject_request(
+        self,
+        approval_id: str,
+        *,
+        decided_by: str,
+        note: str | None = None,
+    ) -> PersistedApprovalRecord:
+        """Atomically reject a pending request (trusted operator interface)."""
+        from agentruntime.security.approvals import ApprovalService
+
+        now = self._clock.now() if self._clock is not None else None
+        return await ApprovalService(self._require_persistence()).reject(
+            approval_id, decided_by=decided_by, note=note, now=now
+        )
+
+    async def list_audit_records(self, run_id: str) -> list[AuthorizationAuditRecord]:
+        """Return durable authorization audit records for ``run_id``."""
+        return await self._require_persistence().list_authorization_audit_records(run_id)
 
     async def list_interrupted_runs(self) -> list[str]:
         """Discover non-terminal runs that require explicit inspection or recovery."""
@@ -181,6 +255,8 @@ class ExecutionEngine:
                 persistence=persistence,
                 clock=self._clock,
                 rng=self._rng,
+                security_policy=self._security_policy,
+                extra_secrets=self._extra_secrets,
             )
             return await scheduler.execute(reconstructed.context, resuming=True)
         finally:
@@ -288,6 +364,8 @@ class ExecutionEngine:
                 persistence=self.persistence,
                 clock=self._clock,
                 rng=self._rng,
+                security_policy=self._security_policy,
+                extra_secrets=self._extra_secrets,
             )
             return await scheduler.execute(ctx)
         finally:

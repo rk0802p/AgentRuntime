@@ -42,7 +42,14 @@ from agentruntime.persistence import (
     get_applied_migrations,
     get_schema_version,
 )
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools.registry import FunctionRegistry
+
+_TEST_ALLOW_ALL = SecurityPolicy(
+    policy_id="test-allow-all",
+    version="1.0.0",
+    rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+)
 
 
 def _fn_step(
@@ -117,7 +124,7 @@ async def test_02_idempotent_database_initialization(tmp_path: Path) -> None:
     db_path = tmp_path / "idem.db"
     db1 = SQLiteDatabase(db_path)
     first = await db1.open()
-    assert first == [1, 2, 3]
+    assert first == [1, 2, 3, 4]
     await db1.close()
 
     db2 = SQLiteDatabase(db_path)
@@ -180,7 +187,9 @@ async def test_06_07_08_09_run_step_attempt_and_output_round_trip(tmp_path: Path
     wf = _wf(_fn_step("produce", "produce", outputs=("numbers", "nested")))
     async with SQLiteDatabase(db_path) as db:
         persistence = SQLitePersistence(db)
-        engine = ExecutionEngine(function_registry=funcs, persistence=persistence)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=persistence, security_policy=_TEST_ALLOW_ALL
+        )
         result = await engine.run(wf, inputs={"source": "unit"})
         assert result.status is RunStatus.SUCCEEDED
 
@@ -209,7 +218,9 @@ async def test_10_atomic_state_transition_and_event_insertion(tmp_path: Path) ->
     wf = _wf(_fn_step("s1", "ok", outputs=("v",)))
     async with SQLiteDatabase(db_path) as db:
         persistence = SQLitePersistence(db)
-        engine = ExecutionEngine(function_registry=funcs, persistence=persistence)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=persistence, security_policy=_TEST_ALLOW_ALL
+        )
         result = await engine.run(wf)
 
         events = await persistence.events.list_events(result.run_id)
@@ -304,7 +315,10 @@ async def test_14_concurrent_step_completion_event_ordering(tmp_path: Path) -> N
     async with SQLiteDatabase(db_path) as db:
         persistence = SQLitePersistence(db)
         engine = ExecutionEngine(
-            function_registry=funcs, persistence=persistence, max_concurrency=4
+            function_registry=funcs,
+            persistence=persistence,
+            max_concurrency=4,
+            security_policy=_TEST_ALLOW_ALL,
         )
         result = await engine.run(wf)
         assert result.status is RunStatus.SUCCEEDED
@@ -326,7 +340,9 @@ async def test_15_16_17_checkpoint_round_trip_checksum_and_consistency(tmp_path:
 
     async with SQLiteDatabase(db_path) as db:
         persistence = SQLitePersistence(db)
-        engine = ExecutionEngine(function_registry=funcs, persistence=persistence)
+        engine = ExecutionEngine(
+            function_registry=funcs, persistence=persistence, security_policy=_TEST_ALLOW_ALL
+        )
         result = await engine.run(wf)
 
         cp = await persistence.checkpoints.get_latest(result.run_id)
@@ -479,6 +495,7 @@ import asyncio
 from agentruntime.core.engine import ExecutionEngine
 from agentruntime.models.workflow import StepDefinition, StepType, WorkflowDefinition
 from agentruntime.persistence import SQLiteDatabase, SQLitePersistence
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 from agentruntime.tools.registry import FunctionRegistry
 
 async def main():
@@ -497,7 +514,16 @@ async def main():
         ),
     )
     async with SQLiteDatabase({str(db_path)!r}) as db:
-        engine = ExecutionEngine(function_registry=funcs, persistence=SQLitePersistence(db))
+        pol = SecurityPolicy(
+            policy_id="t",
+            version="1.0.0",
+            rules=(PolicyRule(id="a", effect=PolicyDecision.ALLOW),),
+        )
+        engine = ExecutionEngine(
+            function_registry=funcs,
+            persistence=SQLitePersistence(db),
+            security_policy=pol,
+        )
         res = await engine.run(wf, inputs={{"n": 21}})
         print(res.run_id)
 
@@ -531,7 +557,7 @@ asyncio.run(main())
     assert payload == {
         "status": "succeeded",
         "output": {"result": 42},
-        "event_count": 6,
+        "event_count": 7,
         "integrity_ok": True,
     }
 
@@ -783,12 +809,16 @@ async def test_30_persistent_failure_propagation_matches_in_memory(tmp_path: Pat
         ),
     )
 
-    mem_res = await ExecutionEngine(function_registry=funcs).run(wf)
+    mem_res = await ExecutionEngine(function_registry=funcs, security_policy=_TEST_ALLOW_ALL).run(
+        wf
+    )
 
     db_path = tmp_path / "fail_prop.db"
     async with SQLiteDatabase(db_path) as db:
         persistence = SQLitePersistence(db)
-        db_res = await ExecutionEngine(function_registry=funcs, persistence=persistence).run(wf)
+        db_res = await ExecutionEngine(
+            function_registry=funcs, persistence=persistence, security_policy=_TEST_ALLOW_ALL
+        ).run(wf)
         info = await persistence.inspect_run(db_res.run_id)
 
     assert db_res.status is mem_res.status is RunStatus.FAILED
