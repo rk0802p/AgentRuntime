@@ -1,15 +1,28 @@
-"""Dependency-aware asynchronous DAG scheduler with bounded concurrency."""
+"""Dependency-aware asynchronous DAG scheduler with bounded concurrency and retries."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from agentruntime.core.context import ExecutionResult, InMemoryRunContext, StepErrorRecord
-from agentruntime.models.common import deep_thaw
+from agentruntime.models.common import deep_thaw, sha256_hex
 from agentruntime.models.events import EventType
 from agentruntime.models.execution import RunStatus, StepAttempt, StepStatus
+from agentruntime.models.tool import SideEffectCategory
 from agentruntime.models.workflow import StepDefinition, StepType
+from agentruntime.reliability.errors import (
+    ErrorCategory,
+    classify_exception,
+)
+from agentruntime.reliability.retry import (
+    Clock,
+    DefaultRandomSource,
+    RandomSource,
+    SystemClock,
+    evaluate_retry_policy,
+)
 from agentruntime.tools.registry import (
     FunctionRegistry,
     HandlerExecutionError,
@@ -24,13 +37,15 @@ if TYPE_CHECKING:
 class DAGScheduler:
     """Executes a validated deterministic DAG with bounded ``asyncio`` concurrency.
 
-    Guarantees within a single in-memory run:
-    - Each step is claimed and started at most once.
+    Guarantees within a single run:
     - No step runs before all declared dependencies succeed.
     - Concurrency never exceeds the configured ``max_concurrency``.
+    - Inactive retry waits never occupy active handler execution slots.
+    - All started attempts (including retries and recovery) count against ``max_attempts``.
+    - Deadlines are persisted as absolute UTC timestamps and never reset on recovery.
     - Failed steps skip their transitive downstream dependents while unrelated
       independent branches continue and retain their outputs.
-    - No busy-looping while awaiting active tasks.
+    - No busy-looping while awaiting active tasks or scheduled retries.
     """
 
     def __init__(
@@ -40,6 +55,8 @@ class DAGScheduler:
         tool_registry: ToolRegistry,
         max_concurrency: int = 4,
         persistence: SQLitePersistence | None = None,
+        clock: Clock | None = None,
+        rng: RandomSource | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -47,14 +64,28 @@ class DAGScheduler:
         self._tools = tool_registry
         self._max_concurrency = max_concurrency
         self._persistence = persistence
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._rng: RandomSource = rng if rng is not None else DefaultRandomSource()
+
+    def _get_step_metadata(
+        self,
+        step: StepDefinition,
+    ) -> tuple[str, str, SideEffectCategory]:
+        if step.type is StepType.FUNCTION:
+            assert step.function is not None
+            entry = self._functions.get(step.function)
+            return entry.name, entry.version, entry.side_effect
+        if step.type is StepType.TOOL:
+            assert step.tool is not None
+            tool_entry = self._tools.get(step.tool)
+            return tool_entry.name, tool_entry.version, tool_entry.side_effect
+        return "", "0.0.0", SideEffectCategory.NON_IDEMPOTENT
 
     def _build_step_arguments(
         self,
         step: StepDefinition,
         ctx: InMemoryRunContext,
     ) -> dict[str, Any]:
-        # Start from isolated copies of initial workflow inputs, then overlay
-        # step static inputs, then resolve declared upstream output references.
         arguments: dict[str, Any] = ctx.get_initial_inputs_copy()
         arguments.update(deep_thaw(step.inputs))
 
@@ -91,16 +122,107 @@ class DAGScheduler:
 
         return arguments
 
+    def _compute_effective_timeout(
+        self,
+        step: StepDefinition,
+        ctx: InMemoryRunContext,
+        *,
+        now: datetime,
+    ) -> float | None:
+        candidates: list[float] = []
+        if step.retry_policy.attempt_timeout_seconds is not None:
+            candidates.append(step.retry_policy.attempt_timeout_seconds)
+        if step.timeout_seconds is not None:
+            candidates.append(step.timeout_seconds)
+        op_deadline = ctx.step_operation_deadlines.get(step.id)
+        if op_deadline is not None:
+            candidates.append((op_deadline - now).total_seconds())
+        wf_deadline = ctx.run_context.deadline_at
+        if wf_deadline is not None:
+            candidates.append((wf_deadline - now).total_seconds())
+        return min(candidates) if candidates else None
+
+    async def _ensure_step_deadlines(
+        self,
+        step: StepDefinition,
+        ctx: InMemoryRunContext,
+    ) -> tuple[datetime | None, datetime | None]:
+        wf_deadline = ctx.run_context.deadline_at
+        op_deadline = ctx.step_operation_deadlines.get(step.id)
+        if op_deadline is None and step.retry_policy.operation_timeout_seconds is not None:
+            op_deadline = self._clock.now() + timedelta(
+                seconds=step.retry_policy.operation_timeout_seconds
+            )
+            if wf_deadline is not None and op_deadline > wf_deadline:
+                op_deadline = wf_deadline
+            ctx.step_operation_deadlines[step.id] = op_deadline
+        if self._persistence is not None:
+            step_exec = ctx.step_executions[step.id]
+            saved = await self._persistence.save_step_deadlines(
+                step_run_id=step_exec.step_run_id,
+                run_id=ctx.run_id,
+                step_id=step.id,
+                operation_deadline_at=op_deadline,
+                workflow_deadline_at=wf_deadline,
+            )
+            op_deadline = saved.operation_deadline_at
+            ctx.step_operation_deadlines[step.id] = op_deadline
+            if saved.workflow_deadline_at is not None:
+                wf_deadline = saved.workflow_deadline_at
+        return op_deadline, wf_deadline
+
     async def _run_step(
         self,
         step: StepDefinition,
         ctx: InMemoryRunContext,
+        attempt: StepAttempt,
+        *,
+        effective_timeout: float | None,
     ) -> dict[str, Any]:
         arguments = self._build_step_arguments(step, ctx)
+        handler_name, handler_version, side_effect = self._get_step_metadata(step)
+        external_key: str | None = (
+            attempt.logical_operation_id
+            if side_effect in {SideEffectCategory.IDEMPOTENT, SideEffectCategory.RECONCILABLE}
+            else None
+        )
+
+        # Propagate stable idempotency key to cooperative external tools when compatible.
+        if step.type is StepType.TOOL and external_key is not None:
+            assert step.tool is not None
+            tool_entry = self._tools.get(step.tool)
+            accepts_key = (
+                tool_entry.input_model is None
+                or "idempotency_key" in tool_entry.input_model.model_fields
+            )
+            if accepts_key and "idempotency_key" not in arguments:
+                arguments["idempotency_key"] = external_key
+
+        request_fp = sha256_hex(
+            {
+                "handler_name": handler_name,
+                "handler_version": handler_version,
+                "arguments": arguments,
+            }
+        )
+        if self._persistence is not None:
+            step_exec = ctx.step_executions[step.id]
+            await self._persistence.record_operation_dispatch(
+                logical_operation_id=step_exec.logical_operation_id,
+                run_id=ctx.run_id,
+                step_run_id=step_exec.step_run_id,
+                step_id=step.id,
+                handler_name=handler_name,
+                handler_version=handler_version,
+                request_fingerprint=request_fp,
+                side_effect_category=side_effect.value,
+                external_idempotency_key=external_key,
+            )
+
         if step.type is StepType.FUNCTION:
             assert step.function is not None
             entry = self._functions.get(step.function)
-            return await invoke_registered_handler(
+            coro = invoke_registered_handler(
                 name=entry.name,
                 handler=entry.handler,
                 is_async=entry.is_async,
@@ -108,10 +230,10 @@ class DAGScheduler:
                 input_model=entry.input_model,
                 output_model=entry.output_model,
             )
-        if step.type is StepType.TOOL:
+        elif step.type is StepType.TOOL:
             assert step.tool is not None
             tool_entry = self._tools.get(step.tool)
-            return await invoke_registered_handler(
+            coro = invoke_registered_handler(
                 name=tool_entry.name,
                 handler=tool_entry.handler,
                 is_async=tool_entry.is_async,
@@ -119,11 +241,18 @@ class DAGScheduler:
                 input_model=tool_entry.input_model,
                 output_model=tool_entry.output_model,
             )
-        raise HandlerExecutionError(
-            f"Unsupported step type '{step.type.value}' in deterministic scheduler.",
-            code="UNSUPPORTED_STEP_TYPE",
-            details={"step_id": step.id, "step_type": step.type.value},
-        )
+        else:
+            raise HandlerExecutionError(
+                f"Unsupported step type '{step.type.value}' in deterministic scheduler.",
+                code="UNSUPPORTED_STEP_TYPE",
+                details={"step_id": step.id, "step_type": step.type.value},
+            )
+
+        if effective_timeout is not None:
+            if effective_timeout <= 0.0:
+                raise TimeoutError("Remaining operation/workflow deadline exceeded.")
+            return await asyncio.wait_for(coro, timeout=effective_timeout)
+        return await coro
 
     async def _transition_run(
         self,
@@ -208,6 +337,12 @@ class DAGScheduler:
                 attempt=attempt,
                 output=output,
             )
+            step_exec = ctx.step_executions[step_id]
+            await self._persistence.record_operation_outcome(
+                logical_operation_id=step_exec.logical_operation_id,
+                dispatch_state="succeeded",
+                output_ref=f"sqlite:step_runs:{step_exec.step_run_id}",
+            )
         ctx.complete_step_attempt_succeeded(
             step_id,
             attempt,
@@ -234,11 +369,50 @@ class DAGScheduler:
                 error_code=error_code,
                 error_message=error_message,
             )
+            step_exec = ctx.step_executions[step_id]
+            await self._persistence.record_operation_outcome(
+                logical_operation_id=step_exec.logical_operation_id,
+                dispatch_state="failed",
+                outcome_evidence={"error_code": error_code, "error_message": error_message},
+            )
         ctx.complete_step_attempt_failed(
             step_id,
             attempt,
             error_code=error_code,
             error_message=error_message,
+            committed_event=committed,
+        )
+
+    async def _mark_step_unknown_outcome(
+        self,
+        ctx: InMemoryRunContext,
+        step_id: str,
+        attempt: StepAttempt,
+        *,
+        classification: str,
+        reason: str,
+    ) -> None:
+        committed = None
+        if self._persistence is not None:
+            committed = await self._persistence.mark_step_unknown_outcome(
+                run_id=ctx.run_id,
+                correlation_id=ctx.correlation_id,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id,
+                classification=classification,
+                reason=reason,
+            )
+            step_exec = ctx.step_executions[step_id]
+            await self._persistence.record_operation_outcome(
+                logical_operation_id=step_exec.logical_operation_id,
+                dispatch_state="unknown",
+                outcome_evidence={"reason": reason, "classification": classification},
+            )
+        ctx.mark_step_unknown_outcome(
+            step_id,
+            attempt,
+            error_code="UNKNOWN_OUTCOME",
+            error_message=reason,
             committed_event=committed,
         )
 
@@ -258,6 +432,16 @@ class DAGScheduler:
             )
         ctx.mark_step_cancelled(step_id, attempt, committed_event=committed)
 
+    async def _check_cancellation(self, ctx: InMemoryRunContext) -> bool:
+        if ctx.cancellation_requested:
+            return True
+        if self._persistence is not None and await self._persistence.is_cancellation_requested(
+            ctx.run_id
+        ):
+            ctx.cancellation_requested = True
+            return True
+        return False
+
     async def execute(self, ctx: InMemoryRunContext, *, resuming: bool = False) -> ExecutionResult:
         """Execute all schedulable steps in ``ctx`` until completion or termination."""
         steps_by_id: dict[str, StepDefinition] = {step.id: step for step in ctx.workflow.steps}
@@ -269,6 +453,11 @@ class DAGScheduler:
         }
         in_flight: dict[asyncio.Task[dict[str, Any]], tuple[str, StepAttempt]] = {}
 
+        if self._persistence is not None:
+            persisted_deadlines = await self._persistence.get_step_deadlines(ctx.run_id)
+            for sid, rec in persisted_deadlines.items():
+                ctx.step_operation_deadlines[sid] = rec.operation_deadline_at
+
         if not resuming or ctx.run_status is RunStatus.PENDING:
             await self._transition_run(
                 ctx,
@@ -279,7 +468,9 @@ class DAGScheduler:
 
         try:
             while True:
-                # 1. Propagate failures/skips to any PENDING steps with a failed/skipped dep.
+                cancel_requested = await self._check_cancellation(ctx)
+
+                # 1. Propagate skips to PENDING steps with failed/skipped/unknown deps.
                 skipped_any = True
                 while skipped_any:
                     skipped_any = False
@@ -288,7 +479,12 @@ class DAGScheduler:
                             continue
                         for dep in step.depends_on:
                             dep_status = ctx.get_step_status(dep.step_id)
-                            if dep_status in {StepStatus.FAILED, StepStatus.SKIPPED}:
+                            if dep_status in {
+                                StepStatus.FAILED,
+                                StepStatus.SKIPPED,
+                                StepStatus.UNKNOWN_OUTCOME,
+                                StepStatus.CANCELLED,
+                            }:
                                 await self._mark_step_skipped(
                                     ctx,
                                     step.id,
@@ -299,61 +495,229 @@ class DAGScheduler:
                                 skipped_any = True
                                 break
 
-                # 2. Promote PENDING steps whose dependencies all SUCCEEDED to READY.
-                for step in ctx.workflow.steps:
-                    if ctx.get_step_status(step.id) is not StepStatus.PENDING:
-                        continue
-                    if all(
-                        ctx.get_step_status(dep.step_id) is StepStatus.SUCCEEDED
-                        for dep in step.depends_on
-                    ):
-                        await self._mark_step_ready(ctx, step.id)
+                # 2. Release due WAITING_RETRY steps whose scheduled time has elapsed.
+                now = self._clock.now()
+                waiting_retry_times: list[datetime] = []
+                if not cancel_requested:
+                    for step in ctx.workflow.steps:
+                        if ctx.get_step_status(step.id) is not StepStatus.WAITING_RETRY:
+                            continue
+                        step_exec = ctx.step_executions[step.id]
+                        next_at = step_exec.next_retry_at
+                        if next_at is not None and next_at > now:
+                            waiting_retry_times.append(next_at)
+                            continue
+                        # Check deadlines before releasing for retry.
+                        op_deadline = ctx.step_operation_deadlines.get(step.id)
+                        wf_deadline = ctx.run_context.deadline_at
+                        if (op_deadline is not None and now >= op_deadline) or (
+                            wf_deadline is not None and now >= wf_deadline
+                        ):
+                            deadline_code = (
+                                "OPERATION_DEADLINE_EXCEEDED"
+                                if (op_deadline is not None and now >= op_deadline)
+                                else "WORKFLOW_DEADLINE_EXCEEDED"
+                            )
+                            last_att = next(
+                                (a for a in reversed(ctx.attempts) if a.step_id == step.id),
+                                None,
+                            )
+                            if last_att is not None:
+                                committed = None
+                                if self._persistence is not None:
+                                    committed = await self._persistence.complete_step_failed(
+                                        run_id=ctx.run_id,
+                                        correlation_id=ctx.correlation_id,
+                                        step_id=step.id,
+                                        attempt=last_att,
+                                        error_code=deadline_code,
+                                        error_message="Deadline exceeded before retry attempt.",
+                                    )
+                                ctx.complete_step_attempt_failed(
+                                    step.id,
+                                    last_att,
+                                    error_code=deadline_code,
+                                    error_message="Deadline exceeded before retry attempt.",
+                                    committed_event=committed,
+                                )
+                            continue
+                        committed = None
+                        if self._persistence is not None:
+                            committed = await self._persistence.release_step_for_retry(
+                                run_id=ctx.run_id,
+                                correlation_id=ctx.correlation_id,
+                                step_id=step.id,
+                            )
+                        ctx.release_step_retry_to_ready(step.id, committed_event=committed)
+                        claimed.discard(step.id)
 
-                # 3. Launch READY steps up to effective_concurrency (bounded task creation).
-                for step in ctx.workflow.steps:
-                    if len(in_flight) >= effective_concurrency:
-                        break
-                    if ctx.get_step_status(step.id) is StepStatus.READY and step.id not in claimed:
-                        claimed.add(step.id)
-                        attempt = await self._start_step_attempt(ctx, step.id)
-                        task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
-                            self._run_step(step, ctx),
-                            name=f"agentruntime:{ctx.run_id}:{step.id}",
-                        )
-                        in_flight[task] = (step.id, attempt)
+                # 3. Promote PENDING steps whose dependencies all SUCCEEDED to READY.
+                if not cancel_requested:
+                    for step in ctx.workflow.steps:
+                        if ctx.get_step_status(step.id) is not StepStatus.PENDING:
+                            continue
+                        if all(
+                            ctx.get_step_status(dep.step_id) is StepStatus.SUCCEEDED
+                            for dep in step.depends_on
+                        ):
+                            await self._mark_step_ready(ctx, step.id)
 
-                # 4. Exit when no active tasks remain.
+                # 4. Launch READY steps up to effective_concurrency (bounded task creation).
+                if not cancel_requested:
+                    for step in ctx.workflow.steps:
+                        if len(in_flight) >= effective_concurrency:
+                            break
+                        if (
+                            ctx.get_step_status(step.id) is StepStatus.READY
+                            and step.id not in claimed
+                        ):
+                            claimed.add(step.id)
+                            await self._ensure_step_deadlines(step, ctx)
+                            now_dispatch = self._clock.now()
+                            eff_timeout = self._compute_effective_timeout(
+                                step, ctx, now=now_dispatch
+                            )
+                            attempt = await self._start_step_attempt(ctx, step.id)
+                            task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
+                                self._run_step(
+                                    step,
+                                    ctx,
+                                    attempt,
+                                    effective_timeout=eff_timeout,
+                                ),
+                                name=f"agentruntime:{ctx.run_id}:{step.id}",
+                            )
+                            in_flight[task] = (step.id, attempt)
+
+                # 5. If cancellation was requested and nothing is in flight, cancel remaining.
+                if cancel_requested and not in_flight:
+                    await self._transition_run(
+                        ctx,
+                        RunStatus.CANCELLING,
+                        event_type=EventType.RUN_CANCELLING,
+                        payload={"in_flight_steps": []},
+                    )
+                    for step in ctx.workflow.steps:
+                        if ctx.get_step_status(step.id) in {
+                            StepStatus.PENDING,
+                            StepStatus.READY,
+                            StepStatus.WAITING_RETRY,
+                        }:
+                            await self._mark_step_cancelled(ctx, step.id)
+                    await self._transition_run(
+                        ctx,
+                        RunStatus.CANCELLED,
+                        event_type=EventType.RUN_CANCELLED,
+                    )
+                    return ctx.build_result()
+
+                # 6. Wait for active tasks or next scheduled retry time without busy-looping.
                 if not in_flight:
-                    break
+                    if not waiting_retry_times:
+                        break
+                    next_due = min(waiting_retry_times)
+                    sleep_s = max(0.0, (next_due - self._clock.now()).total_seconds())
+                    await asyncio.sleep(sleep_s)
+                    continue
 
-                # 5. Wait cleanly without busy-looping for at least one task to finish.
+                wait_timeout: float | None = None
+                if waiting_retry_times:
+                    next_due = min(waiting_retry_times)
+                    wait_timeout = max(0.0, (next_due - self._clock.now()).total_seconds())
+
                 done, _pending = await asyncio.wait(
                     in_flight.keys(),
+                    timeout=wait_timeout,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
 
                 for finished_task in done:
                     step_id, attempt = in_flight.pop(finished_task)
+                    step_def = steps_by_id[step_id]
+                    _hname, _hver, side_effect = self._get_step_metadata(step_def)
                     try:
                         output = finished_task.result()
                     except asyncio.CancelledError:
                         await self._mark_step_cancelled(ctx, step_id, attempt)
-                    except HandlerExecutionError as exc:
-                        await self._complete_step_failed(
-                            ctx,
-                            step_id,
-                            attempt,
-                            error_code=exc.code,
-                            error_message=exc.message,
+                    except BaseException as exc:
+                        code_override = exc.code if isinstance(exc, HandlerExecutionError) else None
+                        classified = classify_exception(
+                            exc,
+                            side_effect=side_effect,
+                            attempt_id=attempt.attempt_id,
+                            logical_operation_id=attempt.logical_operation_id,
+                            code_override=code_override,
                         )
-                    except Exception as exc:
-                        await self._complete_step_failed(
-                            ctx,
-                            step_id,
-                            attempt,
-                            error_code="UNEXPECTED_HANDLER_ERROR",
-                            error_message=f"{type(exc).__name__}: {exc}",
+                        now_err = self._clock.now()
+                        op_deadline = ctx.step_operation_deadlines.get(step_id)
+                        wf_deadline = ctx.run_context.deadline_at
+                        decision = evaluate_retry_policy(
+                            classified=classified,
+                            side_effect=side_effect,
+                            policy=step_def.retry_policy,
+                            attempt_number=attempt.attempt_number,
+                            now=now_err,
+                            rng=self._rng,
+                            operation_deadline_at=op_deadline,
+                            workflow_deadline_at=wf_deadline,
                         )
+                        if (
+                            decision.should_retry
+                            and decision.backoff is not None
+                            and not await self._check_cancellation(ctx)
+                        ):
+                            committed = None
+                            if self._persistence is not None:
+                                (
+                                    _sched,
+                                    retry_evt,
+                                    committed,
+                                ) = await self._persistence.schedule_step_retry(
+                                    run_id=ctx.run_id,
+                                    correlation_id=ctx.correlation_id,
+                                    step_id=step_id,
+                                    attempt=attempt,
+                                    failure_category=classified.category.value,
+                                    error_code=classified.code,
+                                    error_message=classified.message,
+                                    scheduled_retry_at=decision.backoff.scheduled_at,
+                                    operation_deadline_at=op_deadline,
+                                    jitter_ms=decision.backoff.jitter_seconds * 1000.0,
+                                    retry_after_seconds=decision.backoff.retry_after_seconds,
+                                    reason=decision.reason,
+                                )
+                                ctx.record_committed_event(retry_evt)
+                            ctx.mark_step_waiting_retry(
+                                step_id,
+                                attempt,
+                                next_retry_at=decision.backoff.scheduled_at,
+                                error_code=classified.code,
+                                error_message=classified.message,
+                                committed_event=committed,
+                            )
+                        elif decision.outcome_unknown:
+                            await self._mark_step_unknown_outcome(
+                                ctx,
+                                step_id,
+                                attempt,
+                                classification=side_effect.value,
+                                reason=decision.reason,
+                            )
+                        else:
+                            fail_code = classified.code
+                            if decision.deadline_exceeded:
+                                fail_code = (
+                                    ErrorCategory.OPERATION_DEADLINE_EXCEEDED.value.upper()
+                                    if op_deadline is not None
+                                    else ErrorCategory.WORKFLOW_DEADLINE_EXCEEDED.value.upper()
+                                )
+                            await self._complete_step_failed(
+                                ctx,
+                                step_id,
+                                attempt,
+                                error_code=fail_code,
+                                error_message=classified.message,
+                            )
                     else:
                         await self._complete_step_succeeded(ctx, step_id, attempt, output)
 
@@ -365,6 +729,16 @@ class DAGScheduler:
                     RunStatus.SUCCEEDED,
                     event_type=EventType.RUN_COMPLETED,
                     payload={"step_count": len(steps_by_id)},
+                )
+            elif any(status is StepStatus.UNKNOWN_OUTCOME for status in statuses.values()):
+                unknown_steps = [
+                    sid for sid, st in statuses.items() if st is StepStatus.UNKNOWN_OUTCOME
+                ]
+                await self._transition_run(
+                    ctx,
+                    RunStatus.WAITING_RECONCILIATION,
+                    event_type=EventType.RUN_WAITING_RECONCILIATION,
+                    payload={"unknown_steps": unknown_steps},
                 )
             else:
                 failed_steps = [
@@ -394,7 +768,6 @@ class DAGScheduler:
                 event_type=EventType.RUN_CANCELLING,
                 payload={"in_flight_steps": sorted(sid for sid, _ in in_flight.values())},
             )
-            # Cancel awaiting tasks and wait for cleanup without falsely marking SUCCEEDED.
             active_tasks = list(in_flight.keys())
             for task in active_tasks:
                 task.cancel()
@@ -425,7 +798,11 @@ class DAGScheduler:
                             error_message=f"{type(task_exc).__name__}: {task_exc}",
                         )
             for step in ctx.workflow.steps:
-                if ctx.get_step_status(step.id) in {StepStatus.PENDING, StepStatus.READY}:
+                if ctx.get_step_status(step.id) in {
+                    StepStatus.PENDING,
+                    StepStatus.READY,
+                    StepStatus.WAITING_RETRY,
+                }:
                     await self._mark_step_cancelled(ctx, step.id)
             await self._transition_run(
                 ctx,

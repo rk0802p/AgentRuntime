@@ -13,6 +13,7 @@ from agentruntime.exceptions import MigrationError
 from agentruntime.models.common import utc_now
 from agentruntime.persistence.migrations.v001_initial import SQL_V001_INITIAL
 from agentruntime.persistence.migrations.v002_recovery import SQL_V002_RECOVERY
+from agentruntime.persistence.migrations.v003_reliability import SQL_V003_RELIABILITY
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=2,
         name="handler_manifests_and_recovery_decisions",
         sql=SQL_V002_RECOVERY,
+    ),
+    Migration(
+        version=3,
+        name="reliability_idempotency_retries_and_deadlines",
+        sql=SQL_V003_RELIABILITY,
     ),
 )
 

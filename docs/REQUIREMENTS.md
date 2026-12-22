@@ -9,8 +9,8 @@ A requirement is marked complete only when both implementation evidence and auto
 | R03 | Persistent execution state | 3 | `src/agentruntime/persistence/database.py`, `src/agentruntime/persistence/repositories.py`, `src/agentruntime/persistence/ownership.py`, `src/agentruntime/persistence/migrations/` | `tests/integration/test_sqlite_persistence.py`, `examples/deterministic_data_pipeline.py` | PASS |
 | R04 | Atomic state and event persistence | 3 | `src/agentruntime/persistence/event_store.py`, `src/agentruntime/persistence/checkpoints.py`, `src/agentruntime/persistence/repositories.py`, `src/agentruntime/core/scheduler.py` | `tests/integration/test_sqlite_persistence.py` | PASS |
 | R05 | Crash recovery | 4 | `src/agentruntime/core/reconstruction.py`, `src/agentruntime/reliability/recovery.py`, `src/agentruntime/reliability/reconciliation.py`, `src/agentruntime/persistence/migrations/v002_recovery.py`, `src/agentruntime/core/engine.py` | `tests/recovery/test_crash_recovery.py`, `examples/deterministic_data_pipeline.py` | PASS |
-| R06 | Bounded retries | 5 | Pending | Pending | NOT STARTED |
-| R07 | Duplicate-effect prevention | 5 | Pending | Pending | NOT STARTED |
+| R06 | Bounded retries | 5 | `src/agentruntime/reliability/errors.py`, `src/agentruntime/reliability/retry.py`, `src/agentruntime/core/scheduler.py`, `src/agentruntime/persistence/migrations/v003_reliability.py`, `src/agentruntime/persistence/repositories.py` | `tests/integration/test_reliability_middleware.py`, `examples/reliability_demos.py` | PASS |
+| R07 | Duplicate-effect prevention | 5 | `src/agentruntime/persistence/migrations/v003_reliability.py`, `src/agentruntime/persistence/repositories.py`, `src/agentruntime/core/engine.py`, `src/agentruntime/core/scheduler.py`, `src/agentruntime/reliability/reconciliation.py` | `tests/integration/test_reliability_middleware.py`, `examples/reliability_demos.py` | PASS |
 | R08 | Tool permissions | 6 | Pending | Pending | NOT STARTED |
 | R09 | Persistent approvals | 6 | Pending | Pending | NOT STARTED |
 | R10 | Dynamic agent execution | 7 | Pending | Pending | NOT STARTED |

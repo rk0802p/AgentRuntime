@@ -50,13 +50,20 @@ class RuntimeConfig(FrozenContract):
 
 
 class RetryPolicy(FrozenContract):
-    """Bounded retry configuration for a step."""
+    """Bounded retry configuration for a step.
+
+    ``max_attempts`` includes the initial dispatch as well as all retry and
+    recovery attempts.
+    """
 
     max_attempts: int = Field(default=1, ge=1, le=20)
     initial_delay_seconds: float = Field(default=1.0, ge=0.0, le=3600.0)
     max_delay_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
     backoff_multiplier: float = Field(default=2.0, ge=1.0, le=10.0)
     jitter_ratio: float = Field(default=0.1, ge=0.0, le=1.0)
+    attempt_timeout_seconds: float | None = Field(default=None, gt=0.0, le=86400.0)
+    operation_timeout_seconds: float | None = Field(default=None, gt=0.0, le=86400.0)
+    retryable_categories: tuple[str, ...] | None = None
 
     @model_validator(mode="after")
     def _validate_delay_bounds(self) -> Self:

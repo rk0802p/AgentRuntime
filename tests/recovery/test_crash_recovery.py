@@ -30,6 +30,7 @@ from agentruntime.models.execution import RunStatus, StepStatus
 from agentruntime.models.tool import SideEffectCategory
 from agentruntime.models.workflow import (
     OutputRef,
+    RetryPolicy,
     RuntimeConfig,
     StepDefinition,
     StepDependency,
@@ -60,6 +61,7 @@ def _fn_step(
         depends_on=depends_on,
         input_refs=input_refs or {},
         outputs=outputs,
+        retry_policy=RetryPolicy(max_attempts=3),
     )
 
 
@@ -268,6 +270,7 @@ from agentruntime.core.engine import ExecutionEngine
 from agentruntime.models.tool import SideEffectCategory
 from agentruntime.models.workflow import (
     OutputRef,
+    RetryPolicy,
     StepDefinition,
     StepDependency,
     StepType,
@@ -311,6 +314,7 @@ async def main():
                 depends_on=(StepDependency(step_id="s1", required_output="a"),),
                 input_refs={{"a": OutputRef(step_id="s1", output_key="a")}},
                 outputs=("b",),
+                retry_policy=RetryPolicy(max_attempts=3),
             ),
             StepDefinition(
                 id="s3",

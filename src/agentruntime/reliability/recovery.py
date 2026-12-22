@@ -19,6 +19,7 @@ from agentruntime.persistence.repositories import SQLitePersistence
 from agentruntime.reliability.reconciliation import (
     ReconciliationAdapter,
     ReconciliationStatus,
+    reconcile_with_bounds,
 )
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
 
@@ -363,12 +364,48 @@ class RecoveryManager:
                 payload={"side_effect": side_effect.value},
             )
 
-            if side_effect in {SideEffectCategory.PURE, SideEffectCategory.READ_ONLY}:
-                reason = (
-                    "Safe to re-execute pure function under recovery attempt."
-                    if side_effect is SideEffectCategory.PURE
-                    else "Read-only operation allowed to re-execute; result may differ."
-                )
+            if side_effect in {
+                SideEffectCategory.PURE,
+                SideEffectCategory.READ_ONLY,
+                SideEffectCategory.IDEMPOTENT,
+            }:
+                # Enforce max_attempts across ALL started attempts, including recovery attempts.
+                step_rec = reconstructed.context.step_executions[step_id]
+                if step_rec.attempt_count >= step.retry_policy.max_attempts:
+                    exhausted_reason = (
+                        f"Attempt limit exhausted ({step_rec.attempt_count}/"
+                        f"{step.retry_policy.max_attempts}) for '{step_id}'; "
+                        "recovery will not bypass configured max_attempts."
+                    )
+                    await self._persistence.mark_step_unknown_outcome(
+                        run_id=run_id,
+                        correlation_id=corr_id,
+                        step_id=step_id,
+                        attempt_id=attempt_id,
+                        classification=side_effect.value,
+                        reason=exhausted_reason,
+                    )
+                    blocked_unknown.append(step_id)
+                    decisions.append(
+                        RecoveryStepDecision(
+                            step_id=step_id,
+                            attempt_id=attempt_id,
+                            classification=side_effect.value,
+                            action="attempts_exhausted",
+                            reason=exhausted_reason,
+                        )
+                    )
+                    continue
+
+                if side_effect is SideEffectCategory.PURE:
+                    reason = "Safe to re-execute pure function under recovery attempt."
+                elif side_effect is SideEffectCategory.READ_ONLY:
+                    reason = "Read-only operation allowed to re-execute; result may differ."
+                else:
+                    reason = (
+                        "Cooperative idempotent operation allowed to re-execute with stable "
+                        "logical_operation_id."
+                    )
                 await self._persistence.reschedule_interrupted_step(
                     run_id=run_id,
                     correlation_id=corr_id,
@@ -394,7 +431,8 @@ class RecoveryManager:
             reconciler = self._reconcilers.get(handler_name)
             if side_effect is SideEffectCategory.RECONCILABLE and reconciler is not None:
                 step_rec = reconstructed.context.step_executions[step_id]
-                rec_result = await reconciler.reconcile(
+                rec_result = await reconcile_with_bounds(
+                    reconciler,
                     run_id=run_id,
                     step_id=step_id,
                     logical_operation_id=step_rec.logical_operation_id,
@@ -444,6 +482,15 @@ class RecoveryManager:
                         )
                     )
                     continue
+                if rec_result.status is ReconciliationStatus.PENDING:
+                    await self._persistence.record_recovery_event(
+                        run_id=run_id,
+                        correlation_id=corr_id,
+                        event_type=EventType.RECONCILIATION_PENDING,
+                        step_id=step_id,
+                        attempt_id=attempt_id,
+                        payload={"reason": rec_result.reason or "External operation pending."},
+                    )
 
             # Conservative fallback: never blindly retry non-idempotent or ambiguous effects.
             unknown_reason = (

@@ -178,3 +178,16 @@ class HandlerCompatibilityError(RecoveryError):
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message, code=code, details=details)
+
+
+class IdempotencyConflictError(AgentRuntimeError):
+    """Raised when an idempotency key is reused with a conflicting request fingerprint."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "IDEMPOTENCY_CONFLICT",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)

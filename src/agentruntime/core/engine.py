@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from agentruntime.core.context import ExecutionResult, InMemoryRunContext
@@ -12,6 +13,7 @@ from agentruntime.core.workflow import (
     validate_workflow_structure,
 )
 from agentruntime.exceptions import AgentRuntimeError, RecoveryError, WorkflowValidationError
+from agentruntime.models.common import sha256_hex
 from agentruntime.models.execution import TERMINAL_RUN_STATUSES
 from agentruntime.models.workflow import StepType, WorkflowDefinition
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
     from agentruntime.persistence.repositories import RunInspection, SQLitePersistence
     from agentruntime.reliability.reconciliation import ReconciliationAdapter
     from agentruntime.reliability.recovery import RecoveryReport
+    from agentruntime.reliability.retry import Clock, RandomSource
 
 
 class ExecutionEngine:
@@ -44,6 +47,8 @@ class ExecutionEngine:
         max_concurrency: int = 4,
         persistence: SQLitePersistence | None = None,
         reconcilers: Mapping[str, ReconciliationAdapter] | None = None,
+        clock: Clock | None = None,
+        rng: RandomSource | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -52,6 +57,8 @@ class ExecutionEngine:
         self.max_concurrency = max_concurrency
         self.persistence = persistence
         self._reconcilers: dict[str, ReconciliationAdapter] = dict(reconcilers or {})
+        self._clock = clock
+        self._rng = rng
         self._active = False
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
@@ -111,6 +118,21 @@ class ExecutionEngine:
         report, _reconstructed = await manager.recover(run_id)
         return report
 
+    async def cancel(
+        self,
+        run_id: str,
+        *,
+        reason: str = "Cancellation requested by caller.",
+    ) -> None:
+        """Durably record a cooperative cancellation request for ``run_id``."""
+        persistence = self._require_persistence()
+        inspection = await persistence.inspect_run(run_id)
+        await persistence.request_run_cancellation(
+            run_id=run_id,
+            correlation_id=inspection.run.context.correlation_id,
+            reason=reason,
+        )
+
     async def resume(
         self,
         run_id: str,
@@ -157,6 +179,8 @@ class ExecutionEngine:
                 tool_registry=self.tools,
                 max_concurrency=limit,
                 persistence=persistence,
+                clock=self._clock,
+                rng=self._rng,
             )
             return await scheduler.execute(reconstructed.context, resuming=True)
         finally:
@@ -169,8 +193,17 @@ class ExecutionEngine:
         inputs: Mapping[str, Any] | None = None,
         max_concurrency: int | None = None,
         run_id: str | None = None,
+        idempotency_key: str | None = None,
+        idempotency_namespace: str = "default",
     ) -> ExecutionResult:
-        """Validate and execute ``workflow``, persisting transitions when configured."""
+        """Validate and execute ``workflow``, persisting transitions when configured.
+
+        When ``idempotency_key`` is supplied with SQLite persistence:
+        - Submitting the same ``(namespace, idempotency_key)`` with an equivalent
+          workflow hash and inputs returns the original run without re-executing.
+        - Submitting the same key with a different fingerprint raises
+          ``IdempotencyConflictError``.
+        """
         if self._active:
             raise AgentRuntimeError(
                 "This ExecutionEngine instance is already executing a workflow.",
@@ -185,6 +218,7 @@ class ExecutionEngine:
         self._active = True
         try:
             if self.persistence is not None:
+                from agentruntime.core.reconstruction import reconstruct_run_context
                 from agentruntime.reliability.recovery import build_handler_manifest
 
                 wf_version = await self.persistence.workflows.register(workflow)
@@ -200,25 +234,60 @@ class ExecutionEngine:
                     run_id=run_id,
                     emit_initial_event=False,
                 )
-                created_event = await self.persistence.create_run(
-                    workflow_version=wf_version,
-                    run_context=ctx.run_context,
-                    step_executions=ctx.step_executions,
-                    handler_manifest=manifest,
-                )
-                ctx.record_committed_event(created_event)
+                deadline_at = ctx.created_at + timedelta(seconds=workflow.runtime.timeout_seconds)
+                ctx.run_context = ctx.run_context.model_copy(update={"deadline_at": deadline_at})
+
+                if idempotency_key is not None:
+                    req_fp = sha256_hex(
+                        {
+                            "workflow_hash": wf_version.definition_hash,
+                            "inputs": dict(inputs or {}),
+                        }
+                    )
+                    (
+                        existing_or_new_id,
+                        created_event,
+                        was_created,
+                    ) = await self.persistence.submit_run_idempotent(
+                        namespace=idempotency_namespace,
+                        idempotency_key=idempotency_key,
+                        request_fingerprint=req_fp,
+                        workflow_version=wf_version,
+                        run_context=ctx.run_context,
+                        step_executions=ctx.step_executions,
+                        handler_manifest=manifest,
+                    )
+                    if not was_created:
+                        reconstructed = await reconstruct_run_context(
+                            self.persistence, existing_or_new_id
+                        )
+                        return reconstructed.context.build_result()
+                    assert created_event is not None
+                    ctx.record_committed_event(created_event)
+                else:
+                    created_event = await self.persistence.create_run(
+                        workflow_version=wf_version,
+                        run_context=ctx.run_context,
+                        step_executions=ctx.step_executions,
+                        handler_manifest=manifest,
+                    )
+                    ctx.record_committed_event(created_event)
             else:
                 ctx = InMemoryRunContext(
                     workflow=workflow,
                     initial_inputs=inputs,
                     run_id=run_id,
                 )
+                deadline_at = ctx.created_at + timedelta(seconds=workflow.runtime.timeout_seconds)
+                ctx.run_context = ctx.run_context.model_copy(update={"deadline_at": deadline_at})
 
             scheduler = DAGScheduler(
                 function_registry=self.functions,
                 tool_registry=self.tools,
                 max_concurrency=limit,
                 persistence=self.persistence,
+                clock=self._clock,
+                rng=self._rng,
             )
             return await scheduler.execute(ctx)
         finally:

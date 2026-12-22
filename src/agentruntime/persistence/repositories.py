@@ -12,7 +12,7 @@ from uuid import uuid4
 import aiosqlite
 
 from agentruntime.core.state_machine import transition_run, transition_step
-from agentruntime.exceptions import PersistenceError
+from agentruntime.exceptions import IdempotencyConflictError, PersistenceError
 from agentruntime.models.common import (
     canonical_json,
     reject_duplicate_json_keys,
@@ -78,6 +78,73 @@ class PersistedStepRecord:
     execution: StepExecution
     output: dict[str, Any] | None
     skipped_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RunSubmissionRecord:
+    """Durable run-submission idempotency record."""
+
+    namespace: str
+    idempotency_key: str
+    request_fingerprint: str
+    run_id: str
+    workflow_version_id: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class OperationLedgerEntry:
+    """Durable external logical-operation idempotency ledger entry."""
+
+    logical_operation_id: str
+    run_id: str
+    step_run_id: str
+    step_id: str
+    handler_name: str
+    handler_version: str
+    request_fingerprint: str
+    side_effect_category: str
+    external_idempotency_key: str | None
+    dispatch_state: str
+    outcome_evidence: dict[str, Any] | None
+    output_ref: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RetryScheduleRecord:
+    """Durable retry schedule record persisted before waiting."""
+
+    schedule_id: str
+    run_id: str
+    step_run_id: str
+    step_id: str
+    logical_operation_id: str
+    attempt_number: int
+    failure_category: str
+    error_code: str
+    retry_eligible: bool
+    scheduled_retry_at: datetime | None
+    operation_deadline_at: datetime | None
+    jitter_ms: float
+    retry_after_seconds: float | None
+    reason: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class StepDeadlineRecord:
+    """Persisted absolute UTC deadlines for a single logical step execution."""
+
+    step_run_id: str
+    run_id: str
+    step_id: str
+    operation_deadline_at: datetime | None
+    workflow_deadline_at: datetime | None
+    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -1363,3 +1430,689 @@ class SQLitePersistence:
             )
             await self._maybe_checkpoint_in_tx(conn, run_id=run_id, event=event)
             return event
+
+    # ------------------------------------------------------------------
+    # Stage 5: Run-submission idempotency, operation ledger, retries,
+    # persistent deadlines, and durable cooperative cancellation.
+    # ------------------------------------------------------------------
+
+    async def submit_run_idempotent(
+        self,
+        *,
+        namespace: str,
+        idempotency_key: str,
+        request_fingerprint: str,
+        workflow_version: WorkflowVersion,
+        run_context: RunContext,
+        step_executions: Mapping[str, StepExecution],
+        handler_manifest: tuple[Any, ...] = (),
+    ) -> tuple[str, ExecutionEvent | None, bool]:
+        """Atomically submit a run with a submission idempotency key.
+
+        Returns ``(run_id, created_event, was_created)``.
+        - Same ``(namespace, idempotency_key)`` + same fingerprint returns the existing run ID.
+        - Same ``(namespace, idempotency_key)`` + different fingerprint raises
+          ``IdempotencyConflictError``.
+        """
+        inputs_json = canonical_json(run_context.inputs)
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT run_id, request_fingerprint
+                FROM run_submissions
+                WHERE namespace = ? AND idempotency_key = ?
+                """,
+                (namespace, idempotency_key),
+            )
+            existing = await cur.fetchone()
+            await cur.close()
+            if existing is not None:
+                existing_run_id = str(existing["run_id"])
+                existing_fp = str(existing["request_fingerprint"])
+                if existing_fp != request_fingerprint:
+                    raise IdempotencyConflictError(
+                        f"Idempotency key '{idempotency_key}' in namespace '{namespace}' "
+                        "was already used with a different request payload.",
+                        details={
+                            "namespace": namespace,
+                            "idempotency_key": idempotency_key,
+                            "existing_run_id": existing_run_id,
+                            "existing_fingerprint": existing_fp,
+                            "request_fingerprint": request_fingerprint,
+                        },
+                    )
+                return existing_run_id, None, False
+
+            await conn.execute(
+                """
+                INSERT INTO runs (
+                    run_id, workflow_version_id, status, inputs_json, correlation_id,
+                    created_at, updated_at, deadline_at,
+                    cancellation_requested, cancellation_requested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_context.run_id,
+                    workflow_version.id,
+                    run_context.status.value,
+                    inputs_json,
+                    run_context.correlation_id,
+                    run_context.created_at.isoformat(),
+                    run_context.updated_at.isoformat(),
+                    run_context.deadline_at.isoformat() if run_context.deadline_at else None,
+                    1 if run_context.cancellation_requested else 0,
+                    (
+                        run_context.cancellation_requested_at.isoformat()
+                        if run_context.cancellation_requested_at
+                        else None
+                    ),
+                ),
+            )
+            for step_exec in step_executions.values():
+                await conn.execute(
+                    """
+                    INSERT INTO step_runs (
+                        step_run_id, run_id, step_id, logical_operation_id,
+                        status, attempt_count, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        step_exec.step_run_id,
+                        step_exec.run_id,
+                        step_exec.step_id,
+                        step_exec.logical_operation_id,
+                        step_exec.status.value,
+                        step_exec.attempt_count,
+                        step_exec.created_at.isoformat(),
+                        step_exec.updated_at.isoformat(),
+                    ),
+                )
+            for entry in handler_manifest:
+                await conn.execute(
+                    """
+                    INSERT INTO run_handler_manifests (
+                        run_id, step_id, handler_kind, handler_name, handler_version,
+                        input_schema_hash, output_schema_hash, side_effect_category, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        run_context.run_id,
+                        entry.step_id,
+                        entry.handler_kind,
+                        entry.handler_name,
+                        entry.handler_version,
+                        entry.input_schema_hash,
+                        entry.output_schema_hash,
+                        entry.side_effect_category.value,
+                        run_context.created_at.isoformat(),
+                    ),
+                )
+            await conn.execute(
+                """
+                INSERT INTO run_submissions (
+                    namespace, idempotency_key, request_fingerprint,
+                    run_id, workflow_version_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    namespace,
+                    idempotency_key,
+                    request_fingerprint,
+                    run_context.run_id,
+                    workflow_version.id,
+                    run_context.created_at.isoformat(),
+                ),
+            )
+            self._invoke_hook(EventType.RUN_CREATED)
+            event = await self.events.append_in_tx(
+                conn,
+                run_id=run_context.run_id,
+                correlation_id=run_context.correlation_id,
+                event_type=EventType.RUN_CREATED,
+                payload={
+                    "workflow_name": workflow_version.name,
+                    "workflow_version": workflow_version.version,
+                    "workflow_hash": workflow_version.definition_hash,
+                    "idempotency_namespace": namespace,
+                    "idempotency_key": idempotency_key,
+                },
+            )
+            return run_context.run_id, event, True
+
+    async def get_run_submission(
+        self,
+        *,
+        namespace: str,
+        idempotency_key: str,
+    ) -> RunSubmissionRecord | None:
+        """Look up a persisted run-submission idempotency record."""
+        row = await self.db.fetch_one(
+            """
+            SELECT namespace, idempotency_key, request_fingerprint,
+                   run_id, workflow_version_id, created_at
+            FROM run_submissions
+            WHERE namespace = ? AND idempotency_key = ?
+            """,
+            (namespace, idempotency_key),
+        )
+        if row is None:
+            return None
+        return RunSubmissionRecord(
+            namespace=str(row["namespace"]),
+            idempotency_key=str(row["idempotency_key"]),
+            request_fingerprint=str(row["request_fingerprint"]),
+            run_id=str(row["run_id"]),
+            workflow_version_id=str(row["workflow_version_id"]),
+            created_at=datetime.fromisoformat(str(row["created_at"])),
+        )
+
+    async def record_operation_dispatch(
+        self,
+        *,
+        logical_operation_id: str,
+        run_id: str,
+        step_run_id: str,
+        step_id: str,
+        handler_name: str,
+        handler_version: str,
+        request_fingerprint: str,
+        side_effect_category: str,
+        external_idempotency_key: str | None,
+    ) -> OperationLedgerEntry:
+        """Persist or validate the logical operation ledger entry before dispatch.
+
+        If an entry already exists for ``logical_operation_id`` with a different
+        ``request_fingerprint`` or ``handler_name``/``handler_version``, raises
+        ``IdempotencyConflictError`` so a key is never silently reused for
+        different request semantics.
+        """
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT * FROM operation_ledger WHERE logical_operation_id = ?
+                """,
+                (logical_operation_id,),
+            )
+            existing = await cur.fetchone()
+            await cur.close()
+            if existing is not None:
+                if (
+                    str(existing["request_fingerprint"]) != request_fingerprint
+                    or str(existing["handler_name"]) != handler_name
+                    or str(existing["handler_version"]) != handler_version
+                ):
+                    raise IdempotencyConflictError(
+                        f"Logical operation '{logical_operation_id}' already exists with "
+                        "different handler identity or request fingerprint.",
+                        details={
+                            "logical_operation_id": logical_operation_id,
+                            "existing_handler": str(existing["handler_name"]),
+                            "handler_name": handler_name,
+                            "existing_version": str(existing["handler_version"]),
+                            "handler_version": handler_version,
+                        },
+                    )
+                await conn.execute(
+                    """
+                    UPDATE operation_ledger
+                    SET dispatch_state = ?, updated_at = ?
+                    WHERE logical_operation_id = ?
+                    """,
+                    ("dispatched", now.isoformat(), logical_operation_id),
+                )
+                created_at = datetime.fromisoformat(str(existing["created_at"]))
+            else:
+                await conn.execute(
+                    """
+                    INSERT INTO operation_ledger (
+                        logical_operation_id, run_id, step_run_id, step_id,
+                        handler_name, handler_version, request_fingerprint,
+                        side_effect_category, external_idempotency_key,
+                        dispatch_state, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        logical_operation_id,
+                        run_id,
+                        step_run_id,
+                        step_id,
+                        handler_name,
+                        handler_version,
+                        request_fingerprint,
+                        side_effect_category,
+                        external_idempotency_key,
+                        "dispatched",
+                        now.isoformat(),
+                        now.isoformat(),
+                    ),
+                )
+                created_at = now
+            return OperationLedgerEntry(
+                logical_operation_id=logical_operation_id,
+                run_id=run_id,
+                step_run_id=step_run_id,
+                step_id=step_id,
+                handler_name=handler_name,
+                handler_version=handler_version,
+                request_fingerprint=request_fingerprint,
+                side_effect_category=side_effect_category,
+                external_idempotency_key=external_idempotency_key,
+                dispatch_state="dispatched",
+                outcome_evidence=None,
+                output_ref=None,
+                created_at=created_at,
+                updated_at=now,
+            )
+
+    async def record_operation_outcome(
+        self,
+        *,
+        logical_operation_id: str,
+        dispatch_state: str,
+        outcome_evidence: Mapping[str, Any] | None = None,
+        output_ref: str | None = None,
+    ) -> None:
+        """Update the persisted outcome state for a logical operation."""
+        now = utc_now()
+        evidence_json = (
+            canonical_json(dict(outcome_evidence)) if outcome_evidence is not None else None
+        )
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                """
+                UPDATE operation_ledger
+                SET dispatch_state = ?, outcome_evidence_json = ?, output_ref = ?, updated_at = ?
+                WHERE logical_operation_id = ?
+                """,
+                (dispatch_state, evidence_json, output_ref, now.isoformat(), logical_operation_id),
+            )
+
+    async def get_operation_ledger(
+        self,
+        logical_operation_id: str,
+    ) -> OperationLedgerEntry | None:
+        """Fetch a single logical operation ledger entry."""
+        row = await self.db.fetch_one(
+            "SELECT * FROM operation_ledger WHERE logical_operation_id = ?",
+            (logical_operation_id,),
+        )
+        if row is None:
+            return None
+        raw_evidence = row["outcome_evidence_json"]
+        evidence = (
+            _parse_json_dict(str(raw_evidence), context=f"operation_ledger:{logical_operation_id}")
+            if raw_evidence is not None
+            else None
+        )
+        return OperationLedgerEntry(
+            logical_operation_id=str(row["logical_operation_id"]),
+            run_id=str(row["run_id"]),
+            step_run_id=str(row["step_run_id"]),
+            step_id=str(row["step_id"]),
+            handler_name=str(row["handler_name"]),
+            handler_version=str(row["handler_version"]),
+            request_fingerprint=str(row["request_fingerprint"]),
+            side_effect_category=str(row["side_effect_category"]),
+            external_idempotency_key=(
+                str(row["external_idempotency_key"])
+                if row["external_idempotency_key"] is not None
+                else None
+            ),
+            dispatch_state=str(row["dispatch_state"]),
+            outcome_evidence=evidence,
+            output_ref=str(row["output_ref"]) if row["output_ref"] is not None else None,
+            created_at=datetime.fromisoformat(str(row["created_at"])),
+            updated_at=datetime.fromisoformat(str(row["updated_at"])),
+        )
+
+    async def save_step_deadlines(
+        self,
+        *,
+        step_run_id: str,
+        run_id: str,
+        step_id: str,
+        operation_deadline_at: datetime | None,
+        workflow_deadline_at: datetime | None,
+    ) -> StepDeadlineRecord:
+        """Persist absolute UTC deadlines once (never overwritten on recovery/retry)."""
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM step_deadlines WHERE step_run_id = ?",
+                (step_run_id,),
+            )
+            existing = await cur.fetchone()
+            await cur.close()
+            if existing is not None:
+                return StepDeadlineRecord(
+                    step_run_id=str(existing["step_run_id"]),
+                    run_id=str(existing["run_id"]),
+                    step_id=str(existing["step_id"]),
+                    operation_deadline_at=_parse_optional_dt(existing["operation_deadline_at"]),
+                    workflow_deadline_at=_parse_optional_dt(existing["workflow_deadline_at"]),
+                    created_at=datetime.fromisoformat(str(existing["created_at"])),
+                )
+            await conn.execute(
+                """
+                INSERT INTO step_deadlines (
+                    step_run_id, run_id, step_id,
+                    operation_deadline_at, workflow_deadline_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    step_run_id,
+                    run_id,
+                    step_id,
+                    operation_deadline_at.isoformat() if operation_deadline_at else None,
+                    workflow_deadline_at.isoformat() if workflow_deadline_at else None,
+                    now.isoformat(),
+                ),
+            )
+            return StepDeadlineRecord(
+                step_run_id=step_run_id,
+                run_id=run_id,
+                step_id=step_id,
+                operation_deadline_at=operation_deadline_at,
+                workflow_deadline_at=workflow_deadline_at,
+                created_at=now,
+            )
+
+    async def get_step_deadlines(self, run_id: str) -> dict[str, StepDeadlineRecord]:
+        """Return persisted absolute UTC deadlines keyed by ``step_id``."""
+        rows = await self.db.fetch_all(
+            "SELECT * FROM step_deadlines WHERE run_id = ?",
+            (run_id,),
+        )
+        return {
+            str(r["step_id"]): StepDeadlineRecord(
+                step_run_id=str(r["step_run_id"]),
+                run_id=str(r["run_id"]),
+                step_id=str(r["step_id"]),
+                operation_deadline_at=_parse_optional_dt(r["operation_deadline_at"]),
+                workflow_deadline_at=_parse_optional_dt(r["workflow_deadline_at"]),
+                created_at=datetime.fromisoformat(str(r["created_at"])),
+            )
+            for r in rows
+        }
+
+    async def schedule_step_retry(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str,
+        attempt: StepAttempt,
+        failure_category: str,
+        error_code: str,
+        error_message: str,
+        scheduled_retry_at: datetime,
+        operation_deadline_at: datetime | None,
+        jitter_ms: float,
+        retry_after_seconds: float | None,
+        reason: str,
+    ) -> tuple[RetryScheduleRecord, ExecutionEvent, ExecutionEvent]:
+        """Atomically persist retry failure, schedule record, WAITING_RETRY, and events."""
+        now = utc_now()
+        schedule_id = f"rts_{uuid4().hex[:16]}"
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT step_run_id, logical_operation_id, status FROM step_runs "
+                "WHERE run_id = ? AND step_id = ?",
+                (run_id, step_id),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(
+                    f"Step '{step_id}' not found for run '{run_id}'.",
+                    code="STEP_NOT_FOUND",
+                )
+            step_run_id = str(row["step_run_id"])
+            logical_op_id = str(row["logical_operation_id"])
+            new_status = transition_step(StepStatus(str(row["status"])), StepStatus.WAITING_RETRY)
+
+            await conn.execute(
+                """
+                UPDATE step_attempts
+                SET status = ?, finished_at = ?, error_code = ?, error_message = ?
+                WHERE attempt_id = ?
+                """,
+                (
+                    StepStatus.FAILED.value,
+                    now.isoformat(),
+                    error_code,
+                    error_message,
+                    attempt.attempt_id,
+                ),
+            )
+            await conn.execute(
+                """
+                UPDATE step_runs
+                SET status = ?, next_retry_at = ?, error_code = ?, error_message = ?,
+                    updated_at = ?
+                WHERE step_run_id = ?
+                """,
+                (
+                    new_status.value,
+                    scheduled_retry_at.isoformat(),
+                    error_code,
+                    error_message,
+                    now.isoformat(),
+                    step_run_id,
+                ),
+            )
+            await conn.execute(
+                """
+                INSERT INTO retry_schedules (
+                    schedule_id, run_id, step_run_id, step_id, logical_operation_id,
+                    attempt_number, failure_category, error_code, retry_eligible,
+                    scheduled_retry_at, operation_deadline_at, jitter_ms,
+                    retry_after_seconds, reason, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    schedule_id,
+                    run_id,
+                    step_run_id,
+                    step_id,
+                    logical_op_id,
+                    attempt.attempt_number,
+                    failure_category,
+                    error_code,
+                    1,
+                    scheduled_retry_at.isoformat(),
+                    operation_deadline_at.isoformat() if operation_deadline_at else None,
+                    max(0.0, float(jitter_ms)),
+                    retry_after_seconds,
+                    reason,
+                    "waiting",
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            retry_event = await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.RETRY_SCHEDULED,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                attempt_id=attempt.attempt_id,
+                logical_operation_id=logical_op_id,
+                payload={
+                    "schedule_id": schedule_id,
+                    "attempt_number": attempt.attempt_number,
+                    "failure_category": failure_category,
+                    "error_code": error_code,
+                    "scheduled_retry_at": scheduled_retry_at.isoformat(),
+                    "jitter_ms": round(max(0.0, float(jitter_ms)), 3),
+                    "retry_after_seconds": retry_after_seconds,
+                    "reason": reason,
+                },
+                timestamp=now,
+            )
+            waiting_event = await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.STEP_WAITING_RETRY,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                attempt_id=attempt.attempt_id,
+                logical_operation_id=logical_op_id,
+                payload={
+                    "next_retry_at": scheduled_retry_at.isoformat(),
+                    "attempt_number": attempt.attempt_number,
+                },
+                timestamp=now,
+            )
+            record = RetryScheduleRecord(
+                schedule_id=schedule_id,
+                run_id=run_id,
+                step_run_id=step_run_id,
+                step_id=step_id,
+                logical_operation_id=logical_op_id,
+                attempt_number=attempt.attempt_number,
+                failure_category=failure_category,
+                error_code=error_code,
+                retry_eligible=True,
+                scheduled_retry_at=scheduled_retry_at,
+                operation_deadline_at=operation_deadline_at,
+                jitter_ms=max(0.0, float(jitter_ms)),
+                retry_after_seconds=retry_after_seconds,
+                reason=reason,
+                status="waiting",
+                created_at=now,
+                updated_at=now,
+            )
+            return record, retry_event, waiting_event
+
+    async def release_step_for_retry(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        step_id: str,
+    ) -> ExecutionEvent:
+        """Atomically transition a WAITING_RETRY step back to READY when eligible."""
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT step_run_id, logical_operation_id, status FROM step_runs "
+                "WHERE run_id = ? AND step_id = ?",
+                (run_id, step_id),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(
+                    f"Step '{step_id}' not found for run '{run_id}'.",
+                    code="STEP_NOT_FOUND",
+                )
+            step_run_id = str(row["step_run_id"])
+            logical_op_id = str(row["logical_operation_id"])
+            new_status = transition_step(StepStatus(str(row["status"])), StepStatus.READY)
+            await conn.execute(
+                """
+                UPDATE step_runs
+                SET status = ?, next_retry_at = NULL, updated_at = ?
+                WHERE step_run_id = ?
+                """,
+                (new_status.value, now.isoformat(), step_run_id),
+            )
+            await conn.execute(
+                """
+                UPDATE retry_schedules
+                SET status = 'dispatched', updated_at = ?
+                WHERE run_id = ? AND step_id = ? AND status = 'waiting'
+                """,
+                (now.isoformat(), run_id, step_id),
+            )
+            return await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.STEP_READY,
+                step_id=step_id,
+                step_run_id=step_run_id,
+                logical_operation_id=logical_op_id,
+                payload={"retry_released": True},
+                timestamp=now,
+            )
+
+    async def get_retry_schedules(self, run_id: str) -> list[RetryScheduleRecord]:
+        """Return all persisted retry schedule records for ``run_id``."""
+        rows = await self.db.fetch_all(
+            "SELECT * FROM retry_schedules WHERE run_id = ? ORDER BY created_at ASC",
+            (run_id,),
+        )
+        return [
+            RetryScheduleRecord(
+                schedule_id=str(r["schedule_id"]),
+                run_id=str(r["run_id"]),
+                step_run_id=str(r["step_run_id"]),
+                step_id=str(r["step_id"]),
+                logical_operation_id=str(r["logical_operation_id"]),
+                attempt_number=int(r["attempt_number"]),
+                failure_category=str(r["failure_category"]),
+                error_code=str(r["error_code"]),
+                retry_eligible=bool(int(r["retry_eligible"])),
+                scheduled_retry_at=_parse_optional_dt(r["scheduled_retry_at"]),
+                operation_deadline_at=_parse_optional_dt(r["operation_deadline_at"]),
+                jitter_ms=float(r["jitter_ms"]),
+                retry_after_seconds=(
+                    float(r["retry_after_seconds"])
+                    if r["retry_after_seconds"] is not None
+                    else None
+                ),
+                reason=str(r["reason"]),
+                status=str(r["status"]),
+                created_at=datetime.fromisoformat(str(r["created_at"])),
+                updated_at=datetime.fromisoformat(str(r["updated_at"])),
+            )
+            for r in rows
+        ]
+
+    async def request_run_cancellation(
+        self,
+        *,
+        run_id: str,
+        correlation_id: str,
+        reason: str = "Cancellation requested by caller.",
+    ) -> ExecutionEvent:
+        """Durably record a cooperative cancellation request for ``run_id``."""
+        now = utc_now()
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT status, cancellation_requested FROM runs WHERE run_id = ?",
+                (run_id,),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            if row is None:
+                raise PersistenceError(f"Run '{run_id}' not found.", code="RUN_NOT_FOUND")
+            await conn.execute(
+                """
+                UPDATE runs
+                SET cancellation_requested = 1, cancellation_requested_at = ?, updated_at = ?
+                WHERE run_id = ?
+                """,
+                (now.isoformat(), now.isoformat(), run_id),
+            )
+            return await self.events.append_in_tx(
+                conn,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                event_type=EventType.RUN_CANCELLATION_REQUESTED,
+                payload={"reason": reason, "current_status": str(row["status"])},
+                timestamp=now,
+            )
+
+    async def is_cancellation_requested(self, run_id: str) -> bool:
+        """Return True if durable cancellation has been requested for ``run_id``."""
+        row = await self.db.fetch_one(
+            "SELECT cancellation_requested FROM runs WHERE run_id = ?",
+            (run_id,),
+        )
+        return bool(row is not None and int(row["cancellation_requested"]) == 1)

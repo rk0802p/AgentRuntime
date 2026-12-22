@@ -107,6 +107,8 @@ class InMemoryRunContext:
         self.skipped_reasons: dict[str, str] = {}
         self.active_concurrency = 0
         self.max_observed_concurrency = 0
+        self.step_operation_deadlines: dict[str, UtcDatetime | None] = {}
+        self.cancellation_requested = False
 
         for step in workflow.steps:
             self.step_executions[step.id] = StepExecution(
@@ -331,6 +333,119 @@ class InMemoryRunContext:
         else:
             self.emit_event(
                 EventType.STEP_FAILED,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id,
+                payload={"error_code": error_code, "error_message": error_message},
+            )
+
+    def mark_step_waiting_retry(
+        self,
+        step_id: str,
+        attempt: StepAttempt,
+        *,
+        next_retry_at: UtcDatetime,
+        error_code: str,
+        error_message: str,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
+        """Transition a failed attempt into WAITING_RETRY with persisted schedule time."""
+        now = committed_event.timestamp if committed_event is not None else utc_now()
+        self.active_concurrency = max(0, self.active_concurrency - 1)
+        current = self.step_executions[step_id]
+        new_status = transition_step(current.status, StepStatus.WAITING_RETRY)
+        self.step_executions[step_id] = current.model_copy(
+            update={
+                "status": new_status,
+                "next_retry_at": next_retry_at,
+                "error_code": error_code,
+                "error_message": error_message,
+                "updated_at": now,
+            }
+        )
+        self._replace_attempt(
+            attempt.model_copy(
+                update={
+                    "status": StepStatus.FAILED,
+                    "finished_at": now,
+                    "error_code": error_code,
+                    "error_message": error_message,
+                }
+            )
+        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_WAITING_RETRY,
+                step_id=step_id,
+                attempt_id=attempt.attempt_id,
+                payload={
+                    "next_retry_at": next_retry_at.isoformat(),
+                    "attempt_number": attempt.attempt_number,
+                    "error_code": error_code,
+                },
+            )
+
+    def release_step_retry_to_ready(
+        self,
+        step_id: str,
+        *,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
+        """Transition a due WAITING_RETRY step back to READY."""
+        now = committed_event.timestamp if committed_event is not None else utc_now()
+        current = self.step_executions[step_id]
+        new_status = transition_step(current.status, StepStatus.READY)
+        self.step_executions[step_id] = current.model_copy(
+            update={"status": new_status, "next_retry_at": None, "updated_at": now}
+        )
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_READY,
+                step_id=step_id,
+                payload={"retry_released": True},
+            )
+
+    def mark_step_unknown_outcome(
+        self,
+        step_id: str,
+        attempt: StepAttempt,
+        *,
+        error_code: str = "UNKNOWN_OUTCOME",
+        error_message: str,
+        committed_event: ExecutionEvent | None = None,
+    ) -> None:
+        """Mark an ambiguous external step attempt as UNKNOWN_OUTCOME."""
+        now = committed_event.timestamp if committed_event is not None else utc_now()
+        self.active_concurrency = max(0, self.active_concurrency - 1)
+        current = self.step_executions[step_id]
+        new_status = transition_step(current.status, StepStatus.UNKNOWN_OUTCOME)
+        self.step_executions[step_id] = current.model_copy(
+            update={
+                "status": new_status,
+                "error_code": error_code,
+                "error_message": error_message,
+                "updated_at": now,
+            }
+        )
+        self._replace_attempt(
+            attempt.model_copy(
+                update={
+                    "status": StepStatus.UNKNOWN_OUTCOME,
+                    "finished_at": now,
+                    "error_code": error_code,
+                    "error_message": error_message,
+                }
+            )
+        )
+        self.errors.append(StepErrorRecord(code=error_code, message=error_message, step_id=step_id))
+        if committed_event is not None:
+            self.record_committed_event(committed_event)
+        else:
+            self.emit_event(
+                EventType.STEP_OUTCOME_UNKNOWN,
                 step_id=step_id,
                 attempt_id=attempt.attempt_id,
                 payload={"error_code": error_code, "error_message": error_message},
