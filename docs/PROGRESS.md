@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 7 — Model providers, bounded agent execution loop, and runtime budgets
-- Overall progress: 8 / 14 mandatory stages verified (Stages 0–7)
+- Current stage: Stage 8 — Model Context Protocol (MCP) integration
+- Overall progress: 9 / 14 mandatory stages verified (Stages 0–8)
 - Current branch: `main`
-- Last verified commit: `6e7f58a` (Stage 6 security fix)
+- Last verified commit: `37fe27a` (Stage 7 closure)
 - Last verification date: 2026-12-23
 
 ## Completed stages
@@ -19,7 +19,8 @@
 | 4 | PASS | `dad413a` | `pytest` (292 passed; 8 recovery), `ruff check`, `ruff format --check`, `mypy --strict` (31 source files), subprocess crash/resume demo verified |
 | 5 | PASS | `c636191` (+ closure `98559e1`) | `pytest` (309 passed; 17 reliability), `ruff check`, `ruff format --check`, `mypy --strict` (34 source files), `examples/reliability_demos.py` verified |
 | 6 | PASS | `0e7a6fa` (+ fix `6e7f58a`) | `pytest` (323 passed; 14 security), `ruff check`, `ruff format --check`, `mypy --strict` (42 source files), `examples/security_demos.py` verified |
-| 7 | PASS | Pending | `pytest` (337 passed; 14 agent), `ruff check`, `ruff format --check`, `mypy --strict` (51 source files), `examples/agent_demos.py` verified |
+| 7 | PASS | `fd1679c` (+ closure `37fe27a`) | `pytest` (355 passed; 14 agent + 18 closure), `ruff check`, `ruff format --check`, `mypy --strict` (52 source files), `examples/agent_demos.py` A–D verified |
+| 8 | PASS | Pending | `pytest` (370 passed; 15 MCP), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/mcp_demos.py` A–E verified |
 
 ## Current implementation
 
@@ -86,7 +87,13 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
   - `10` iterations: `912.13 ms` total (`91.21 ms/iter`), DB `401,408 bytes`, peak traced Python `166.8 KB`
   - Marginal per-iteration cost (1 → 10): `≈ 67.7 ms/iter`. Note: scripted mock latency measures runtime/persistence overhead, not live LLM inference speed.
 
+- Stage 8 MCP integration benchmark (Windows 11, Python 3.11.9, `mcp==2.4.0`, protocol `2026-07-28`, `examples/mcp_fixture_server.py` stdio subprocess, `n=10`):
+  - Subprocess startup + protocol handshake: `1538.14 ms`
+  - Initial discovery (9 tools + schema validation + fingerprinting): `18.16 ms`
+  - Warm tool invocation (`echo`, `n=10`): median `3.29 ms` (min `2.30 ms`, max `6.83 ms`)
+  - Demo A engine execution (end-to-end with SQLite + policy audit): `92.37 ms` (connect `1434.07 ms`, discovery `15.81 ms`)
+
 ## Next actions
 
-- Next required feature: Stage 8 — MCP client integration, discovery vs. authorization, and schema verification.
-- Dependencies: Stage 7 complete and approved.
+- Next required feature: Stage 9 — Structured tracing, OpenTelemetry integration, and side-effect-free execution replay.
+- Dependencies: Stage 8 complete and approved.

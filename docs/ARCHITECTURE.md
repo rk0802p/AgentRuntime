@@ -92,7 +92,8 @@ AgentRuntime is a local-first durable execution engine structured around a clean
 - `src/agentruntime/reliability/`: `RecoveryManager`, handler manifest creation/verification, `ReconciliationAdapter` contracts, retry/deadline middleware, and budget limits.
 - `src/agentruntime/core/scheduler.py`: Dependency-aware `DAGScheduler` supporting both initial execution and safe resume.
 - `src/agentruntime/core/engine.py`: `ExecutionEngine` exposing `run()`, `inspect_run()`, `list_interrupted_runs()`, `recover()`, `resume()`, and approval operator methods.
-- `src/agentruntime/persistence/`: `SQLiteDatabase`, `DatabaseOwnerLock`, ordered `migrations/` (`v001_initial` through `v005_agents`), `SQLiteEventStore`, `SQLiteCheckpointStore`, `AgentRepository`, and typed repositories (`SQLitePersistence`).
+- `src/agentruntime/persistence/`: `SQLiteDatabase`, `DatabaseOwnerLock`, ordered `migrations/` (`v001_initial` through `v006_mcp`), `SQLiteEventStore`, `SQLiteCheckpointStore`, `AgentRepository`, and typed repositories (`SQLitePersistence`).
+- `src/agentruntime/mcp/`: Official MCP Python SDK (`mcp==2.4.0`, optional extra `mcp`) integration for local `stdio` subprocess servers (`config.py`, `error_mapping.py`, `schema_validation.py`, `result_normalization.py`, `discovery.py`, `connection.py`, `client.py`, `registry_adapter.py`, `server.py`). External tools register into the existing `ToolRegistry` under `mcp.<server_id>.<remote_name>` and reuse the shared authorization, approval, ledger, budget, and recovery pipeline. See [MCP Integration Guide](MCP_INTEGRATION.md).
 
 ## Related Documents
 

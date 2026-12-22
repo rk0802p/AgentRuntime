@@ -15,7 +15,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | R09 | Persistent approvals | 6 | `src/agentruntime/security/approvals.py`, `src/agentruntime/persistence/migrations/v004_security.py`, `src/agentruntime/persistence/repositories.py`, `src/agentruntime/core/engine.py`, `src/agentruntime/core/scheduler.py` | `tests/security/test_security_and_approvals.py`, `examples/security_demos.py` | PASS |
 | R10 | Dynamic agent execution | 7 | `src/agentruntime/providers/`, `src/agentruntime/core/agent_loop.py`, `src/agentruntime/persistence/migrations/v005_agents.py`, `src/agentruntime/persistence/agent_repository.py`, `src/agentruntime/core/scheduler.py`, `src/agentruntime/core/engine.py`, `src/agentruntime/reliability/recovery.py` | `tests/integration/test_agent_execution.py`, `examples/agent_demos.py` | PASS |
 | R11 | Runtime budgets | 7 | `src/agentruntime/reliability/budgets.py`, `src/agentruntime/persistence/migrations/v005_agents.py`, `src/agentruntime/persistence/agent_repository.py`, `src/agentruntime/core/agent_loop.py` | `tests/integration/test_agent_execution.py`, `examples/agent_demos.py` | PASS |
-| R12 | MCP integration | 8 | Pending | Pending | NOT STARTED |
+| R12 | MCP integration | 8 | `src/agentruntime/mcp/`, `src/agentruntime/persistence/migrations/v006_mcp.py`, `examples/mcp_fixture_server.py` | `tests/integration/test_mcp_integration.py`, `examples/mcp_demos.py` | PASS |
 | R13 | Structured tracing | 9 | Pending | Pending | NOT STARTED |
 | R14 | Side-effect-free replay | 9 | Pending | Pending | NOT STARTED |
 | R15 | Developer interfaces (SDK/CLI/API) | 10 | Pending | Pending | NOT STARTED |

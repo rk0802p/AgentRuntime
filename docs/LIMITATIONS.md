@@ -34,3 +34,10 @@ This document records deliberate boundaries and known limitations honestly.
 5. **Offline-first defaults:** Live model providers (Gemini, OpenRouter) are optional extras and require user-supplied API keys; they are never run in mandatory offline tests.
 6. **Hardware ceiling:** Designed for CPU-only machines with ~8 GB RAM (~0.8–1.3 GB free during normal usage). High-concurrency stress tests and large binary payloads in event rows are intentionally avoided.
 7. **SQLite durability nuances:** Default configuration targets `journal_mode=WAL` and `synchronous=FULL` for durability over raw throughput; OS/hardware write-cache behavior still applies on power loss.
+
+## Stage 8 — MCP Integration Limitations
+
+- MCP environment variable filtering reduces accidental credential leakage to local `stdio` server subprocesses but is not a complete OS security sandbox.
+- MCP tool metadata fingerprints detect declared server configuration, schema, and description changes but cannot cryptographically prove an external server executable's implementation has remained unchanged.
+- Stage 8 supports local `stdio` transport only; remote Streamable HTTP, OAuth, enterprise auth, binary image/audio content, and automatic linked resource retrieval are deferred.
+- `psutil` is not installed in the locked dev environment; combined parent+child process-tree RSS requires external OS tooling or optional `psutil`.

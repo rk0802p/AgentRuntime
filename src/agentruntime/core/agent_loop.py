@@ -492,8 +492,8 @@ class AgentLoopRunner:
             )
             if external_key is not None:
                 accepts_key = (
-                    tool_entry.input_model is None
-                    or "idempotency_key" in tool_entry.input_model.model_fields
+                    tool_entry.input_model is not None
+                    and "idempotency_key" in tool_entry.input_model.model_fields
                 )
                 if accepts_key and "idempotency_key" not in args:
                     args["idempotency_key"] = external_key

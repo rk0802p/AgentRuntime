@@ -32,7 +32,9 @@ dependencies = [
 
 [project.optional-dependencies]
 api = []
-mcp = []
+mcp = [
+    "mcp>=2.4.0",
+]
 otel = []
 gemini = []
 openrouter = []

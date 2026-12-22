@@ -808,7 +808,7 @@ async def test_v004_to_v005_migration_preserves_history(tmp_path: Path) -> None:
     db_path = tmp_path / "upgrade_v4_to_v5.db"
     async with SQLiteDatabase(db_path, migrations=MIGRATIONS[:4]) as db:
         assert await get_schema_version(db.connection) == 4
-    async with SQLiteDatabase(db_path, migrations=MIGRATIONS) as db:
+    async with SQLiteDatabase(db_path, migrations=MIGRATIONS[:5]) as db:
         assert await get_schema_version(db.connection) == 5
         report = await db.verify_integrity()
         assert report.ok is True

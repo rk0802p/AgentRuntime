@@ -563,7 +563,7 @@ async def test_v004_to_v005_preserves_operation_ledger_and_constraints(tmp_path:
                 ),
             )
 
-    async with SQLiteDatabase(db_path, migrations=MIGRATIONS) as db:
+    async with SQLiteDatabase(db_path, migrations=MIGRATIONS[:5]) as db:
         assert await get_schema_version(db.connection) == 5
         report = await db.verify_integrity()
         assert report.ok is True
