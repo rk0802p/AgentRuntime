@@ -473,11 +473,12 @@ async def test_24_repeated_engine_runs_do_not_leak_state() -> None:
 
 @pytest.mark.unit
 async def test_25_unsupported_agent_node_rejected_before_execution() -> None:
+    """Agent steps referencing an unregistered provider are rejected before execution."""
     engine = ExecutionEngine(security_policy=_TEST_ALLOW_ALL)
     wf = _wf(StepDefinition(id="agent_1", type=StepType.AGENT, provider="mock"))
     with pytest.raises(WorkflowValidationError) as exc_info:
         await engine.run(wf)
-    assert exc_info.value.code == "UNSUPPORTED_STEP_TYPE"
+    assert exc_info.value.code == "UNKNOWN_PROVIDER"
 
 
 @pytest.mark.integration

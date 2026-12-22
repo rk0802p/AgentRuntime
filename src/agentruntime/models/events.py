@@ -42,6 +42,17 @@ class EventType(StrEnum):
 
     MODEL_REQUESTED = "model.requested"
     MODEL_RESPONDED = "model.responded"
+    MODEL_FAILED = "model.failed"
+    MODEL_INTERRUPTED = "model.interrupted"
+
+    AGENT_SESSION_CREATED = "agent.session_created"
+    AGENT_ITERATION_STARTED = "agent.iteration_started"
+    AGENT_OUTPUT_INVALID = "agent.output_invalid"
+    AGENT_COMPLETED = "agent.completed"
+    AGENT_STOPPED = "agent.stopped"
+
+    BUDGET_RESERVED = "budget.reserved"
+    BUDGET_EXCEEDED = "budget.exceeded"
 
     TOOL_REQUESTED = "tool.requested"
     POLICY_EVALUATED = "policy.evaluated"

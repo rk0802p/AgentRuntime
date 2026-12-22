@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -12,10 +12,10 @@ from agentruntime.core.workflow import (
     validate_workflow_registrations,
     validate_workflow_structure,
 )
-from agentruntime.exceptions import AgentRuntimeError, RecoveryError, WorkflowValidationError
+from agentruntime.exceptions import AgentRuntimeError, RecoveryError
 from agentruntime.models.common import sha256_hex
 from agentruntime.models.execution import TERMINAL_RUN_STATUSES
-from agentruntime.models.workflow import StepType, WorkflowDefinition
+from agentruntime.models.workflow import WorkflowDefinition
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         RunInspection,
         SQLitePersistence,
     )
+    from agentruntime.providers.registry import ProviderRegistry
     from agentruntime.reliability.reconciliation import ReconciliationAdapter
     from agentruntime.reliability.recovery import RecoveryReport
     from agentruntime.reliability.retry import Clock, RandomSource
@@ -58,11 +59,20 @@ class ExecutionEngine:
         rng: RandomSource | None = None,
         security_policy: SecurityPolicy | None = None,
         extra_secrets: Sequence[str] = (),
+        provider_registry: ProviderRegistry | None = None,
+        agent_fault_hook: Callable[[str], None] | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
         self.functions = function_registry if function_registry is not None else FunctionRegistry()
         self.tools = tool_registry if tool_registry is not None else ToolRegistry()
+        if provider_registry is None:
+            from agentruntime.providers.registry import ProviderRegistry as _ProviderRegistry
+
+            self.providers: ProviderRegistry = _ProviderRegistry()
+        else:
+            self.providers = provider_registry
+        self._agent_fault_hook = agent_fault_hook
         self.max_concurrency = max_concurrency
         self.persistence = persistence
         self._reconcilers: dict[str, ReconciliationAdapter] = dict(reconcilers or {})
@@ -78,20 +88,13 @@ class ExecutionEngine:
         self._active = False
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
-        """Validate structure, supported step types, and handler registrations."""
+        """Validate structure, supported step types, and handler/provider registrations."""
         topo_order = validate_workflow_structure(workflow)
-        for step in workflow.steps:
-            if step.type is StepType.AGENT:
-                raise WorkflowValidationError(
-                    f"Step '{step.id}' uses unsupported step type 'agent' in Stage 4.",
-                    code="UNSUPPORTED_STEP_TYPE",
-                    details={"step_id": step.id, "step_type": step.type.value},
-                )
         validate_workflow_registrations(
             workflow,
             registered_functions=self.functions.names(),
             registered_tools=self.tools.names(),
-            registered_providers=frozenset(),
+            registered_providers=self.providers.names(),
         )
         return topo_order
 
@@ -257,6 +260,8 @@ class ExecutionEngine:
                 rng=self._rng,
                 security_policy=self._security_policy,
                 extra_secrets=self._extra_secrets,
+                provider_registry=self.providers,
+                agent_fault_hook=self._agent_fault_hook,
             )
             return await scheduler.execute(reconstructed.context, resuming=True)
         finally:
@@ -366,6 +371,8 @@ class ExecutionEngine:
                 rng=self._rng,
                 security_policy=self._security_policy,
                 extra_secrets=self._extra_secrets,
+                provider_registry=self.providers,
+                agent_fault_hook=self._agent_fault_hook,
             )
             return await scheduler.execute(ctx)
         finally:

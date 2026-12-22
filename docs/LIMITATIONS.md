@@ -2,23 +2,26 @@
 
 This document records deliberate boundaries and known limitations honestly.
 
-## Current Stage (Stage 6)
+## Current Stage (Stage 7)
 
-- Implemented: Application-level security policy engine (`default-deny`, deterministic precedence, workflow `allowed_tools`, argument & size checks), persistent human approval gates (`v004_security`, canonical argument hash & policy binding, atomic single-winner decisions, restart & cancellation support), restricted `FilesystemGuard`, centralized sensitive-data redaction, durable authorization audit records, and trusted operator interfaces on `ExecutionEngine`.
-- Stage 6 limitations:
+- Implemented: Provider-independent `ModelProvider` abstraction, explicit `ProviderRegistry`, deterministic offline `MockModelProvider`, optional `GeminiProvider` (**live-unverified** offline), durable `v005_agents` schema (`workflow_budgets`, `agent_sessions`, `agent_messages`, `model_calls`, `agent_tool_requests`, `budget_reservations`, rebuilt `operation_ledger`), `AgentRepository`, `AgentLoopRunner` reusing Stage 6 policy/approval/ledger pipeline, unknown usage preservation (`has_unknown_usage=1`), repeated tool-call detection, structured output validation, and agent crash recovery reusing committed decisions.
+- Stage 7 limitations:
+  - **Live providers unverified:** `GeminiProvider` is implemented and unit-tested against synthetic payloads only; live API verification requires operator-supplied `GEMINI_API_KEY`. OpenRouter adapter is deferred.
+  - **Sequential multi-tool calls:** Multiple tool calls in a single model response execute sequentially in `request_order`; if call `i` pauses for human approval, calls `i+1...` remain durably `pending` until approval resolves.
+  - **Hard call/iteration budgets vs. exact monetary spend:** Primary enforceable limits are call, iteration, repeated-tool, invalid-response, context-size, and response-size limits. Unknown provider usage is tracked explicitly (`has_unknown_usage=1`) rather than assumed to be `0`, so exact monetary spending guarantees cannot be claimed.
+  - **Basic JSON-Schema subset:** Structured output validation checks canonical JSON, `required`, and top-level primitive/container `type` keywords without dynamic code execution.
+  - **No MCP integration, replay engine, API, or CLI yet.**
+- Prior security & durability limitations (still apply):
   - **Not an OS sandbox:** Policies control runtime dispatch only; trusted registered Python handlers run with the host OS user's privileges.
   - **Local SQLite is not an encrypted secrets vault:** Redaction protects diagnostic logs, summaries, and error messages, not raw database payloads on disk.
   - **Filesystem TOCTOU:** `Path.resolve()` checks symlinks/junctions at validation time but cannot eliminate concurrent external-process TOCTOU races.
   - **Post-allocation size checks:** Argument and result size limits validate already-constructed Python objects and cannot prevent prior caller- or handler-side memory allocation.
   - **Local operator trust model:** Approval methods require additional authentication/authorization controls before exposure over a network API.
-  - **No LLM providers, agent loop, MCP integration, API, or CLI yet.**
   - **Handler compatibility caveat:** Matching declared handler versions, side-effect categories, and Pydantic schema hashes prevents accidental mismatches across restarts, but does not cryptographically prove arbitrary Python function bodies are unchanged.
-  - **Finite test matrix:** Recovery correctness is demonstrated for the verified C01–C14 controlled test scenarios and does not claim universal 100% recovery across arbitrary external systems.
-  - **No policy engine, human approvals, live LLM providers, MCP integration, API, or CLI yet.**
+  - **Finite test matrix:** Recovery correctness is demonstrated for the verified C01–C14 and Stage 7 agent crash scenarios and does not claim universal 100% recovery across arbitrary external systems.
   - Append-only event behavior is not tamper-proof against direct filesystem modification of the SQLite file.
   - OS file locks are reliable on local filesystems only; network filesystems (NFS, SMB) and symlink/hardlink path aliases may not guarantee exclusive cross-host locking.
   - One active workflow execution per `ExecutionEngine` instance (`ENGINE_BUSY`).
-  - Agent steps (`StepType.AGENT`) are rejected prior to execution until Stage 7.
   - Cancelling an awaiting coroutine around `asyncio.to_thread` does not forcibly terminate a running synchronous handler thread.
   - YAML workflow loading is deferred to Stage 10.
 

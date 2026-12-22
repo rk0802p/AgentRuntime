@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from agentruntime.core.agent_loop import AgentLoopRunner, AgentWaitingApproval
 from agentruntime.core.context import ExecutionResult, InMemoryRunContext, StepErrorRecord
 from agentruntime.exceptions import ApprovalError, PolicyError
 from agentruntime.models.approval import ApprovalStatus
@@ -40,6 +41,7 @@ from agentruntime.tools.registry import (
 
 if TYPE_CHECKING:
     from agentruntime.persistence.repositories import SQLitePersistence
+    from agentruntime.providers.registry import ProviderRegistry
 
 
 class DAGScheduler:
@@ -67,6 +69,8 @@ class DAGScheduler:
         rng: RandomSource | None = None,
         security_policy: SecurityPolicy | None = None,
         extra_secrets: Sequence[str] = (),
+        provider_registry: ProviderRegistry | None = None,
+        agent_fault_hook: Callable[[str], None] | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -81,6 +85,8 @@ class DAGScheduler:
         )
         self._evaluator = PolicyEvaluator(self._policy)
         self._extra_secrets: tuple[str, ...] = tuple(extra_secrets)
+        self._providers = provider_registry
+        self._agent_fault_hook = agent_fault_hook
 
     def _get_step_metadata(
         self,
@@ -94,6 +100,13 @@ class DAGScheduler:
             assert step.tool is not None
             tool_entry = self._tools.get(step.tool)
             return tool_entry.name, tool_entry.version, tool_entry.side_effect
+        if (
+            step.type is StepType.AGENT
+            and step.provider is not None
+            and self._providers is not None
+        ):
+            prov_entry = self._providers.get(step.provider)
+            return prov_entry.name, prov_entry.version, SideEffectCategory.NON_IDEMPOTENT
         return "", "0.0.0", SideEffectCategory.NON_IDEMPOTENT
 
     def _build_step_arguments(
@@ -194,8 +207,30 @@ class DAGScheduler:
         *,
         effective_timeout: float | None,
         max_result_bytes: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | AgentWaitingApproval:
         arguments = self._build_step_arguments(step, ctx)
+        if step.type is StepType.AGENT:
+            if self._providers is None:
+                raise HandlerExecutionError(
+                    f"Agent step '{step.id}' requires a configured ProviderRegistry.",
+                    code="PROVIDER_REGISTRY_MISSING",
+                )
+            runner = AgentLoopRunner(
+                provider_registry=self._providers,
+                tool_registry=self._tools,
+                security_policy=self._policy,
+                persistence=self._persistence,
+                clock=self._clock,
+                extra_secrets=self._extra_secrets,
+                fault_hook=self._agent_fault_hook,
+            )
+            return await runner.execute(
+                step=step,
+                ctx=ctx,
+                attempt=attempt,
+                arguments=arguments,
+                effective_timeout=effective_timeout,
+            )
         handler_name, handler_version, side_effect = self._get_step_metadata(step)
         external_key: str | None = (
             attempt.logical_operation_id
@@ -507,6 +542,10 @@ class DAGScheduler:
         When returning ``(False, None)``, the step has already been transitioned
         to ``FAILED`` or ``WAITING_APPROVAL`` with durable audit events recorded.
         """
+        # Agent steps authorize every tool call individually inside AgentLoopRunner
+        # against the same PolicyEvaluator, ApprovalService, and operation ledger.
+        if step.type is StepType.AGENT:
+            return True, self._policy.max_result_bytes
         step_exec = ctx.step_executions[step.id]
         handler_name, handler_version, side_effect = self._get_step_metadata(step)
         try:
@@ -768,7 +807,9 @@ class DAGScheduler:
             for step in ctx.workflow.steps
             if ctx.get_step_status(step.id) not in {StepStatus.PENDING, StepStatus.READY}
         }
-        in_flight: dict[asyncio.Task[dict[str, Any]], tuple[str, StepAttempt]] = {}
+        in_flight: dict[
+            asyncio.Task[dict[str, Any] | AgentWaitingApproval], tuple[str, StepAttempt]
+        ] = {}
 
         if self._persistence is not None:
             persisted_deadlines = await self._persistence.get_step_deadlines(ctx.run_id)
@@ -905,15 +946,17 @@ class DAGScheduler:
                                 step, ctx, now=now_dispatch
                             )
                             attempt = await self._start_step_attempt(ctx, step.id)
-                            task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
-                                self._run_step(
-                                    step,
-                                    ctx,
-                                    attempt,
-                                    effective_timeout=eff_timeout,
-                                    max_result_bytes=max_res_bytes,
-                                ),
-                                name=f"agentruntime:{ctx.run_id}:{step.id}",
+                            task: asyncio.Task[dict[str, Any] | AgentWaitingApproval] = (
+                                asyncio.create_task(
+                                    self._run_step(
+                                        step,
+                                        ctx,
+                                        attempt,
+                                        effective_timeout=eff_timeout,
+                                        max_result_bytes=max_res_bytes,
+                                    ),
+                                    name=f"agentruntime:{ctx.run_id}:{step.id}",
+                                )
                             )
                             in_flight[task] = (step.id, attempt)
 
@@ -1050,7 +1093,16 @@ class DAGScheduler:
                                 ),
                             )
                     else:
-                        await self._complete_step_succeeded(ctx, step_id, attempt, output)
+                        if isinstance(output, AgentWaitingApproval):
+                            # Persistence transition to WAITING_APPROVAL + APPROVAL_REQUESTED
+                            # was already committed atomically by create_or_get_approval_request.
+                            ctx.mark_step_waiting_approval(
+                                step_id,
+                                approval_id=output.approval_id,
+                                reason=output.reason,
+                            )
+                        else:
+                            await self._complete_step_succeeded(ctx, step_id, attempt, output)
 
             # Determine terminal run outcome.
             statuses = {step.id: ctx.get_step_status(step.id) for step in ctx.workflow.steps}
@@ -1121,7 +1173,15 @@ class DAGScheduler:
                 else:
                     task_exc = task.exception()
                     if task_exc is None:
-                        await self._complete_step_succeeded(ctx, step_id, attempt, task.result())
+                        res = task.result()
+                        if isinstance(res, AgentWaitingApproval):
+                            ctx.mark_step_waiting_approval(
+                                step_id,
+                                approval_id=res.approval_id,
+                                reason=res.reason,
+                            )
+                        else:
+                            await self._complete_step_succeeded(ctx, step_id, attempt, res)
                     elif isinstance(task_exc, HandlerExecutionError):
                         await self._complete_step_failed(
                             ctx,

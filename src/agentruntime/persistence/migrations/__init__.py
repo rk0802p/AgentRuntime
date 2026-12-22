@@ -15,6 +15,7 @@ from agentruntime.persistence.migrations.v001_initial import SQL_V001_INITIAL
 from agentruntime.persistence.migrations.v002_recovery import SQL_V002_RECOVERY
 from agentruntime.persistence.migrations.v003_reliability import SQL_V003_RELIABILITY
 from agentruntime.persistence.migrations.v004_security import SQL_V004_SECURITY
+from agentruntime.persistence.migrations.v005_agents import SQL_V005_AGENTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=4,
         name="security_policies_approvals_and_audit",
         sql=SQL_V004_SECURITY,
+    ),
+    Migration(
+        version=5,
+        name="agent_sessions_model_calls_messages_and_budgets",
+        sql=SQL_V005_AGENTS,
     ),
 )
 

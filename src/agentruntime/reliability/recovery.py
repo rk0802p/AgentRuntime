@@ -364,6 +364,35 @@ class RecoveryManager:
                 payload={"side_effect": side_effect.value},
             )
 
+            if step.type is StepType.AGENT:
+                # Agent sessions persist individual model calls, tool requests,
+                # approvals, and budgets. Rescheduling lets AgentLoopRunner recover
+                # conservatively without repeating committed decisions or tool calls.
+                reason = (
+                    "Agent session supports internal per-operation recovery; "
+                    "committed model responses and tool results will be reused."
+                )
+                await self._persistence.reschedule_interrupted_step(
+                    run_id=run_id,
+                    correlation_id=corr_id,
+                    step_id=step_id,
+                    attempt_id=attempt_id,
+                    classification="agent_session",
+                    reason=reason,
+                    timestamp=utc_now(),
+                )
+                rescheduled.append(step_id)
+                decisions.append(
+                    RecoveryStepDecision(
+                        step_id=step_id,
+                        attempt_id=attempt_id,
+                        classification="agent_session",
+                        action="reschedule_agent",
+                        reason=reason,
+                    )
+                )
+                continue
+
             if side_effect in {
                 SideEffectCategory.PURE,
                 SideEffectCategory.READ_ONLY,
