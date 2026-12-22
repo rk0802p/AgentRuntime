@@ -32,7 +32,7 @@ Always prioritize:
 
 ## Development Workflow
 
-- Work on branch `development/agent-runtime`. Never push or merge to `main` without explicit permission.
+- Work on branch `main` (per explicit user instruction).
 - Implement one stage at a time; pause for review between stages unless authorized otherwise.
 - Create modules incrementally as stages require them—no empty placeholder trees.
 - Type-annotate all public interfaces (`mypy --strict` must pass).
