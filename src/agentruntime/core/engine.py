@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +21,7 @@ from agentruntime.models.workflow import WorkflowDefinition
 from agentruntime.tools.registry import FunctionRegistry, ToolRegistry
 
 if TYPE_CHECKING:
+    from agentruntime.observability.instrumentation import RuntimeObservability
     from agentruntime.persistence.repositories import (
         AuthorizationAuditRecord,
         PersistedApprovalRecord,
@@ -61,6 +64,7 @@ class ExecutionEngine:
         extra_secrets: Sequence[str] = (),
         provider_registry: ProviderRegistry | None = None,
         agent_fault_hook: Callable[[str], None] | None = None,
+        observability: RuntimeObservability | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -85,6 +89,7 @@ class ExecutionEngine:
         else:
             self._security_policy = security_policy
         self._extra_secrets: tuple[str, ...] = tuple(extra_secrets)
+        self._observability = observability
         self._active = False
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
@@ -262,8 +267,65 @@ class ExecutionEngine:
                 extra_secrets=self._extra_secrets,
                 provider_registry=self.providers,
                 agent_fault_hook=self._agent_fault_hook,
+                observability=self._observability,
             )
-            return await scheduler.execute(reconstructed.context, resuming=True)
+            obs = self._observability
+            if obs is None or not obs.config.enabled:
+                return await scheduler.execute(reconstructed.context, resuming=True)
+
+            from agentruntime.observability.tracing import TraceSegmentRef
+
+            prior_links: list[TraceSegmentRef] = []
+            with suppress(Exception):
+                segs = await persistence.list_trace_segments(run_id)
+                prior_links = [
+                    TraceSegmentRef(trace_id=s["trace_id"], span_id=s["root_span_id"])
+                    for s in segs[-1:]
+                    if s.get("trace_id") and s.get("root_span_id")
+                ]
+
+            t0 = time.perf_counter()
+            with obs.tracer.span(
+                "agentruntime.recovery",
+                attributes={
+                    "agentruntime.run_id": run_id,
+                    "agentruntime.workflow_name": reconstructed.context.workflow.name,
+                    "agentruntime.workflow_version": reconstructed.context.workflow.version,
+                    "agentruntime.is_resumed": True,
+                },
+                links=prior_links,
+            ) as span:
+                if span.trace_id and span.span_id:
+                    with suppress(Exception):
+                        await persistence.record_trace_segment(
+                            run_id=run_id,
+                            trace_id=span.trace_id,
+                            root_span_id=span.span_id,
+                            is_resumed=True,
+                            recording_policy=obs.config.recording_policy.value,
+                        )
+                obs.logger.emit("recovery_started", run_id=run_id)
+                result = await scheduler.execute(reconstructed.context, resuming=True)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                obs.metrics.observe_ms(
+                    "workflow_duration_ms",
+                    elapsed_ms,
+                    attributes={"status": result.status.value, "resumed": "true"},
+                )
+                if result.status in TERMINAL_RUN_STATUSES:
+                    obs.metrics.increment(
+                        "runs_terminal",
+                        attributes={"status": result.status.value},
+                    )
+                if result.status.value in {"failed", "cancelled"}:
+                    span.set_error(result.status.value.upper(), "Resumed run did not succeed.")
+                obs.logger.emit(
+                    "recovery_finished",
+                    run_id=run_id,
+                    duration_ms=elapsed_ms,
+                    fields={"status": result.status.value},
+                )
+                return result
         finally:
             self._active = False
 
@@ -375,7 +437,58 @@ class ExecutionEngine:
                 extra_secrets=self._extra_secrets,
                 provider_registry=self.providers,
                 agent_fault_hook=self._agent_fault_hook,
+                observability=self._observability,
             )
-            return await scheduler.execute(ctx)
+            obs = self._observability
+            if obs is None or not obs.config.enabled:
+                return await scheduler.execute(ctx)
+
+            t0 = time.perf_counter()
+            obs.metrics.increment("runs_created", attributes={"workflow": workflow.name})
+            with obs.tracer.span(
+                "agentruntime.run",
+                attributes={
+                    "agentruntime.run_id": ctx.run_id,
+                    "agentruntime.workflow_name": workflow.name,
+                    "agentruntime.workflow_version": workflow.version,
+                    "agentruntime.correlation_id": ctx.correlation_id,
+                    "agentruntime.is_resumed": False,
+                },
+            ) as span:
+                if self.persistence is not None and span.trace_id and span.span_id:
+                    with suppress(Exception):
+                        await self.persistence.record_trace_segment(
+                            run_id=ctx.run_id,
+                            trace_id=span.trace_id,
+                            root_span_id=span.span_id,
+                            is_resumed=False,
+                            recording_policy=obs.config.recording_policy.value,
+                        )
+                obs.logger.emit(
+                    "run_started",
+                    run_id=ctx.run_id,
+                    fields={"workflow": workflow.name},
+                )
+                result = await scheduler.execute(ctx)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                obs.metrics.observe_ms(
+                    "workflow_duration_ms",
+                    elapsed_ms,
+                    attributes={"status": result.status.value, "resumed": "false"},
+                )
+                if result.status in TERMINAL_RUN_STATUSES:
+                    obs.metrics.increment(
+                        "runs_terminal",
+                        attributes={"status": result.status.value},
+                    )
+                if result.status.value in {"failed", "cancelled"}:
+                    span.set_error(result.status.value.upper(), "Run did not succeed.")
+                obs.logger.emit(
+                    "run_finished",
+                    run_id=ctx.run_id,
+                    duration_ms=elapsed_ms,
+                    fields={"status": result.status.value},
+                )
+                return result
         finally:
             self._active = False

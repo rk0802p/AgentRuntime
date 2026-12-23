@@ -2861,3 +2861,77 @@ class SQLitePersistence:
                 payload={"error_code": error_code, "error_message": error_message},
                 timestamp=now,
             )
+
+    async def record_trace_segment(
+        self,
+        *,
+        run_id: str,
+        trace_id: str,
+        root_span_id: str,
+        is_resumed: bool,
+        recording_policy: str = "metadata_only",
+    ) -> dict[str, Any]:
+        """Persist OpenTelemetry trace-segment correlation metadata for crash/resume linking."""
+        now = utc_now()
+        segment_id = f"seg_{uuid4().hex[:16]}"
+        async with self.db.transaction() as conn:
+            cur = await conn.execute(
+                "SELECT COALESCE(MAX(segment_index), 0) FROM run_trace_segments WHERE run_id = ?",
+                (run_id,),
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            next_index = int(row[0]) + 1 if row is not None else 1
+            await conn.execute(
+                """
+                INSERT INTO run_trace_segments (
+                    segment_id, run_id, segment_index, trace_id, root_span_id,
+                    is_resumed, recording_policy, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    segment_id,
+                    run_id,
+                    next_index,
+                    trace_id,
+                    root_span_id,
+                    1 if is_resumed else 0,
+                    recording_policy,
+                    now.isoformat(),
+                ),
+            )
+        return {
+            "segment_id": segment_id,
+            "run_id": run_id,
+            "segment_index": next_index,
+            "trace_id": trace_id,
+            "root_span_id": root_span_id,
+            "is_resumed": is_resumed,
+            "recording_policy": recording_policy,
+            "created_at": now.isoformat(),
+        }
+
+    async def list_trace_segments(self, run_id: str) -> list[dict[str, Any]]:
+        """List persisted trace-segment correlation rows in chronological segment order."""
+        tbl = await self.db.fetch_one(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='run_trace_segments'"
+        )
+        if tbl is None:
+            return []
+        rows = await self.db.fetch_all(
+            "SELECT * FROM run_trace_segments WHERE run_id = ? ORDER BY segment_index ASC",
+            (run_id,),
+        )
+        return [
+            {
+                "segment_id": str(r["segment_id"]),
+                "run_id": str(r["run_id"]),
+                "segment_index": int(r["segment_index"]),
+                "trace_id": str(r["trace_id"]),
+                "root_span_id": str(r["root_span_id"]),
+                "is_resumed": bool(r["is_resumed"]),
+                "recording_policy": str(r["recording_policy"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]

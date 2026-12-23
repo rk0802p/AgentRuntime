@@ -16,9 +16,9 @@ from agentruntime.mcp.schema_validation import validate_mcp_input, validate_mcp_
 class MCPClient:
     """Client interface for connecting to one trusted local MCP server subprocess."""
 
-    def __init__(self, config: MCPServerConfig) -> None:
+    def __init__(self, config: MCPServerConfig, *, observability: Any | None = None) -> None:
         self._config = config
-        self._conn = MCPConnectionManager(config)
+        self._conn = MCPConnectionManager(config, observability=observability)
         self._discovered: dict[str, DiscoveredMCPTool] = {}
 
     @property

@@ -625,7 +625,7 @@ async def test_v005_to_v006_migration_preserves_integrity(tmp_path: Path) -> Non
     db_path = tmp_path / "v5_to_v6.db"
     async with SQLiteDatabase(db_path, migrations=MIGRATIONS[:5]) as db:
         assert await get_schema_version(db.connection) == 5
-    async with SQLiteDatabase(db_path, migrations=MIGRATIONS) as db:
+    async with SQLiteDatabase(db_path, migrations=MIGRATIONS[:6]) as db:
         assert await get_schema_version(db.connection) == 6
         report = await db.verify_integrity()
         assert report.ok is True

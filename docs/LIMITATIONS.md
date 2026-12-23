@@ -41,3 +41,9 @@ This document records deliberate boundaries and known limitations honestly.
 - MCP tool metadata fingerprints detect declared server configuration, schema, and description changes but cannot cryptographically prove an external server executable's implementation has remained unchanged.
 - Stage 8 supports local `stdio` transport only; remote Streamable HTTP, OAuth, enterprise auth, binary image/audio content, and automatic linked resource retrieval are deferred.
 - `psutil` (`psutil>=7.2.2`) is included in the `dev` dependency group for parent+child process-tree RSS measurement; core runtime execution does not require `psutil`.
+
+## Stage 9 — Observability & Replay Limitations
+
+- Buffered in-memory OpenTelemetry spans that have not been flushed before an abrupt `os._exit()` / `SIGKILL` crash are not exported; durable SQLite execution records remain authoritative and available for replay.
+- `ReplayEngine` detects sequence gaps, invalid transitions, and corrupted checkpoint checksums, but checksums in a local SQLite file are not tamper-proof against an attacker with direct write access to the host filesystem.
+- Legacy runs or runs recorded under `metadata_only` policy cannot guarantee `full_structured` payload reconstruction and honestly report `INCOMPLETE` or warnings when retained outputs are absent.

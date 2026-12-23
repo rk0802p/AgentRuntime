@@ -25,7 +25,7 @@ Python functions and external MCP server processes execute with the privileges o
 | Symlink escape in file tools | Resolve real paths before boundary checks (TOCTOU limitation documented) | Implemented (Stage 6) |
 | Tampered arguments after approval | Approval binds to full canonical unredacted argument hash + full policy SHA-256 | Implemented (Stage 6) |
 | Untrusted tool falsely claims read-only | Side-effect classification is configured by trusted developers only | Implemented (Stage 6 & 8) |
-| Replayed execution triggers live tool | Replay engine is strictly isolated from live adapters and handlers | Stage 9 |
+| Replayed execution triggers live tool | Replay engine is strictly isolated from live adapters and handlers (`read_only=True` DB) | Implemented (Stage 9) |
 | Secrets leak into logs/telemetry | Centralized redaction filter for strings, nested dicts/lists, and exceptions | Implemented (Stage 6) |
 | Oversized tool/model response OOM | Configurable post-receipt max argument/result/context sizes | Implemented (Stage 6–7) |
 | Untrusted MCP server exposes dangerous tools | Discovery != authorization; explicit registration, allowlists & full SHA-256 schema fingerprint verification | Implemented (Stage 8) |

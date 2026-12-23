@@ -92,8 +92,15 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
   - Initial discovery (9 tools + schema validation + fingerprinting): `18.16 ms`
   - Warm tool invocation (`echo`, `n=10`): median `3.29 ms` (min `2.30 ms`, max `6.83 ms`)
   - Demo A engine execution (end-to-end with SQLite + policy audit): `92.37 ms` (connect `1434.07 ms`, discovery `15.81 ms`)
+  - Combined `psutil` process-tree RSS (parent + MCP fixture child tree): `157.24 MB` (`parent=76.85 MB`, `children=80.39 MB`).
+
+- Stage 9 observability & replay benchmark (Windows 11, Python 3.11.9, `opentelemetry-sdk==1.46.2`, SQLite `WAL`/`FULL`, `n=10` warm repetitions):
+  - `telemetry_disabled`: median `111.41 ms` (min `105.34`, max `326.16`), DB `484.0 KB`
+  - `telemetry_local_json`: median `133.50 ms` (min `112.66`, max `275.74`), DB `484.0 KB`, trace export `25.0 KB`
+  - `replay_full_recorded`: median `14.17 ms`, `765 events/sec`, process RSS `82.88 MB`
+  - Demos A–E (`uv run python -m examples.observability_demos`): `10` spans exported in Demo A; `2` linked trace segments in Demo B with `0` tool re-invocations; `0` live model/tool calls in Demo C; `INCOMPLETE` reported in Demo D; broken exporter isolated (`3` failures, `1` handler call) in Demo E.
 
 ## Next actions
 
-- Next required feature: Stage 9 — Structured tracing, OpenTelemetry integration, and side-effect-free execution replay.
-- Dependencies: Stage 8 complete and approved.
+- Next required feature: Stage 10 — Python SDK, CLI, and local REST API.
+- Dependencies: Stage 9 complete and awaiting review.

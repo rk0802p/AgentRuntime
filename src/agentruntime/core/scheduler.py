@@ -71,6 +71,7 @@ class DAGScheduler:
         extra_secrets: Sequence[str] = (),
         provider_registry: ProviderRegistry | None = None,
         agent_fault_hook: Callable[[str], None] | None = None,
+        observability: Any | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -87,6 +88,7 @@ class DAGScheduler:
         self._extra_secrets: tuple[str, ...] = tuple(extra_secrets)
         self._providers = provider_registry
         self._agent_fault_hook = agent_fault_hook
+        self._observability = observability
 
     def _get_step_metadata(
         self,
@@ -223,7 +225,25 @@ class DAGScheduler:
                 clock=self._clock,
                 extra_secrets=self._extra_secrets,
                 fault_hook=self._agent_fault_hook,
+                observability=self._observability,
             )
+            if self._observability is not None and self._observability.config.enabled:
+                with self._observability.tracer.span(
+                    "agentruntime.step",
+                    attributes={
+                        "agentruntime.run_id": ctx.run_id,
+                        "agentruntime.step_id": step.id,
+                        "agentruntime.step_type": step.type.value,
+                        "agentruntime.attempt_id": attempt.attempt_id,
+                    },
+                ):
+                    return await runner.execute(
+                        step=step,
+                        ctx=ctx,
+                        attempt=attempt,
+                        arguments=arguments,
+                        effective_timeout=effective_timeout,
+                    )
             return await runner.execute(
                 step=step,
                 ctx=ctx,
@@ -299,12 +319,42 @@ class DAGScheduler:
                 details={"step_id": step.id, "step_type": step.type.value},
             )
 
-        if effective_timeout is not None:
-            if effective_timeout <= 0.0:
-                raise TimeoutError("Remaining operation/workflow deadline exceeded.")
-            result = await asyncio.wait_for(coro, timeout=effective_timeout)
+        obs = self._observability
+        if obs is not None and obs.config.enabled:
+            obs.metrics.increment("attempts", attributes={"step_type": step.type.value})
+            with (
+                obs.tracer.span(
+                    "agentruntime.step",
+                    attributes={
+                        "agentruntime.run_id": ctx.run_id,
+                        "agentruntime.step_id": step.id,
+                        "agentruntime.step_type": step.type.value,
+                    },
+                ),
+                obs.tracer.span(
+                    "agentruntime.attempt",
+                    attributes={
+                        "agentruntime.run_id": ctx.run_id,
+                        "agentruntime.step_id": step.id,
+                        "agentruntime.attempt_id": attempt.attempt_id,
+                        "agentruntime.attempt_number": attempt.attempt_number,
+                        "agentruntime.logical_operation_id": attempt.logical_operation_id,
+                    },
+                ),
+            ):
+                if effective_timeout is not None:
+                    if effective_timeout <= 0.0:
+                        raise TimeoutError("Remaining operation/workflow deadline exceeded.")
+                    result = await asyncio.wait_for(coro, timeout=effective_timeout)
+                else:
+                    result = await coro
         else:
-            result = await coro
+            if effective_timeout is not None:
+                if effective_timeout <= 0.0:
+                    raise TimeoutError("Remaining operation/workflow deadline exceeded.")
+                result = await asyncio.wait_for(coro, timeout=effective_timeout)
+            else:
+                result = await coro
         limit_bytes = (
             max_result_bytes if max_result_bytes is not None else self._policy.max_result_bytes
         )

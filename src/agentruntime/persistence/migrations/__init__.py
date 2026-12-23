@@ -17,6 +17,7 @@ from agentruntime.persistence.migrations.v003_reliability import SQL_V003_RELIAB
 from agentruntime.persistence.migrations.v004_security import SQL_V004_SECURITY
 from agentruntime.persistence.migrations.v005_agents import SQL_V005_AGENTS
 from agentruntime.persistence.migrations.v006_mcp import SQL_V006_MCP
+from agentruntime.persistence.migrations.v007_observability import SQL_V007_OBSERVABILITY
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=6,
         name="mcp_servers_and_tool_registrations",
         sql=SQL_V006_MCP,
+    ),
+    Migration(
+        version=7,
+        name="observability_trace_segments",
+        sql=SQL_V007_OBSERVABILITY,
     ),
 )
 

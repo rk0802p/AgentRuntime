@@ -124,7 +124,7 @@ async def test_02_idempotent_database_initialization(tmp_path: Path) -> None:
     db_path = tmp_path / "idem.db"
     db1 = SQLiteDatabase(db_path)
     first = await db1.open()
-    assert first == [1, 2, 3, 4, 5, 6]
+    assert first == [1, 2, 3, 4, 5, 6, 7]
     await db1.close()
 
     db2 = SQLiteDatabase(db_path)

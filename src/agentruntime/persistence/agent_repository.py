@@ -330,6 +330,14 @@ class AgentRepository:
         await cur.close()
         return _row_to_budget(row) if row is not None else None
 
+    async def list_sessions_for_run(self, run_id: str) -> list[AgentSessionRecord]:
+        """List all persisted agent sessions belonging to ``run_id``."""
+        rows = await self.db.fetch_all(
+            "SELECT * FROM agent_sessions WHERE run_id = ? ORDER BY created_at ASC",
+            (run_id,),
+        )
+        return [_row_to_session(row) for row in rows]
+
     async def get_or_create_session(
         self,
         *,

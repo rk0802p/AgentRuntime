@@ -41,8 +41,9 @@ class MCPConnectionManager:
     - Ensures teardown closes owned subprocesses even when initialization fails.
     """
 
-    def __init__(self, config: MCPServerConfig) -> None:
+    def __init__(self, config: MCPServerConfig, *, observability: Any | None = None) -> None:
         self._config = config
+        self._observability = observability
         self._exit_stack: AsyncExitStack | None = None
         self._session: ClientSession | None = None
         self._init_result: mcp_types.InitializeResult | None = None
@@ -198,13 +199,31 @@ class MCPConnectionManager:
         )
         async with self._semaphore:
             session = self.session
+            obs = self._observability
             try:
-                with anyio.fail_after(effective_timeout):
-                    raw_result = await session.call_tool(
-                        remote_name,
-                        arguments,
-                        read_timeout_seconds=effective_timeout,
-                    )
+                if obs is not None and obs.config.enabled:
+                    with (
+                        obs.tracer.span(
+                            "agentruntime.mcp.request",
+                            attributes={
+                                "agentruntime.mcp.server_id": self._config.server_id,
+                                "agentruntime.mcp.remote_name": remote_name,
+                            },
+                        ),
+                        anyio.fail_after(effective_timeout),
+                    ):
+                        raw_result = await session.call_tool(
+                            remote_name,
+                            arguments,
+                            read_timeout_seconds=effective_timeout,
+                        )
+                else:
+                    with anyio.fail_after(effective_timeout):
+                        raw_result = await session.call_tool(
+                            remote_name,
+                            arguments,
+                            read_timeout_seconds=effective_timeout,
+                        )
             except Exception as exc:
                 raise classify_mcp_exception(
                     exc,

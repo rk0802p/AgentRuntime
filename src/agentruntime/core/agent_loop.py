@@ -140,9 +140,11 @@ class AgentLoopRunner:
         clock: Clock | None = None,
         extra_secrets: Sequence[str] = (),
         fault_hook: Callable[[str], None] | None = None,
+        observability: Any | None = None,
     ) -> None:
         self._providers = provider_registry
         self._tools = tool_registry
+        self._observability = observability
         self._policy = security_policy if security_policy is not None else default_deny_policy()
         self._evaluator = PolicyEvaluator(self._policy)
         self._persistence = persistence
@@ -344,7 +346,26 @@ class AgentLoopRunner:
             workflow_allowed_tools=step.allowed_tools,
             is_retry=False,
         )
-        evaluation = self._evaluator.evaluate(auth_req)
+        obs = self._observability
+        if obs is not None and obs.config.enabled:
+            with obs.tracer.span(
+                "agentruntime.tool.authorize",
+                attributes={
+                    "agentruntime.run_id": ctx.run_id,
+                    "agentruntime.step_id": step.id,
+                    "agentruntime.logical_operation_id": logical_operation_id,
+                    "agentruntime.tool_name": tool_entry.name,
+                    "agentruntime.side_effect": tool_entry.side_effect.value,
+                },
+            ) as auth_span:
+                evaluation = self._evaluator.evaluate(auth_req)
+                auth_span.set_attribute("agentruntime.policy_decision", evaluation.decision.value)
+                obs.metrics.increment(
+                    "auth_decisions",
+                    attributes={"decision": evaluation.decision.value},
+                )
+        else:
+            evaluation = self._evaluator.evaluate(auth_req)
         approval_id: str | None = None
 
         if evaluation.decision is PolicyDecision.DENY:
@@ -551,7 +572,29 @@ class AgentLoopRunner:
                 input_model=tool_entry.input_model,
                 output_model=tool_entry.output_model,
             )
-            if effective_timeout is not None:
+            obs = self._observability
+            if obs is not None and obs.config.enabled:
+                obs.metrics.increment(
+                    "tool_dispatches",
+                    attributes={"side_effect": tool_entry.side_effect.value},
+                )
+                with obs.tracer.span(
+                    "agentruntime.tool.dispatch",
+                    attributes={
+                        "agentruntime.run_id": ctx.run_id,
+                        "agentruntime.step_id": step.id,
+                        "agentruntime.logical_operation_id": logical_operation_id,
+                        "agentruntime.tool_name": tool_entry.name,
+                        "agentruntime.side_effect": tool_entry.side_effect.value,
+                    },
+                ):
+                    if effective_timeout is not None:
+                        raw_out = await asyncio.wait_for(
+                            coro, timeout=max(0.001, effective_timeout)
+                        )
+                    else:
+                        raw_out = await coro
+            elif effective_timeout is not None:
                 raw_out = await asyncio.wait_for(coro, timeout=max(0.001, effective_timeout))
             else:
                 raw_out = await coro
@@ -766,7 +809,32 @@ class AgentLoopRunner:
                 self._fire_hook("after_model_dispatch")
 
                 try:
-                    if req_timeout is not None:
+                    obs = self._observability
+                    if obs is not None and obs.config.enabled:
+                        obs.metrics.increment(
+                            "model_dispatches",
+                            attributes={"provider": registered_provider_name},
+                        )
+                        with obs.tracer.span(
+                            "agentruntime.model.request",
+                            attributes={
+                                "agentruntime.run_id": ctx.run_id,
+                                "agentruntime.step_id": step.id,
+                                "agentruntime.session_id": session.session_id,
+                                "agentruntime.model_request_id": model_request.request_id,
+                                "agentruntime.provider": registered_provider_name,
+                                "agentruntime.model_name": model_name,
+                                "agentruntime.iteration": iteration,
+                            },
+                        ):
+                            if req_timeout is not None:
+                                response = await asyncio.wait_for(
+                                    provider.generate(model_request),
+                                    timeout=max(0.001, req_timeout),
+                                )
+                            else:
+                                response = await provider.generate(model_request)
+                    elif req_timeout is not None:
                         response = await asyncio.wait_for(
                             provider.generate(model_request),
                             timeout=max(0.001, req_timeout),

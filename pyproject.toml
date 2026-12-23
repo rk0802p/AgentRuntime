@@ -35,7 +35,10 @@ api = []
 mcp = [
     "mcp>=2.4.0",
 ]
-otel = []
+otel = [
+    "opentelemetry-api>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
+]
 gemini = []
 openrouter = []
 
