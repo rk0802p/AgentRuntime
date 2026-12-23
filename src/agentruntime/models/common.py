@@ -48,7 +48,7 @@ SemVer = Annotated[
     StringConstraints(
         strip_whitespace=True,
         min_length=5,
-        max_length=64,
+        max_length=128,
         pattern=r"^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$",
     ),
 ]

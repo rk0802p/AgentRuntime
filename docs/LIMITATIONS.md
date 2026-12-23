@@ -40,4 +40,4 @@ This document records deliberate boundaries and known limitations honestly.
 - MCP environment variable filtering reduces accidental credential leakage to local `stdio` server subprocesses but is not a complete OS security sandbox.
 - MCP tool metadata fingerprints detect declared server configuration, schema, and description changes but cannot cryptographically prove an external server executable's implementation has remained unchanged.
 - Stage 8 supports local `stdio` transport only; remote Streamable HTTP, OAuth, enterprise auth, binary image/audio content, and automatic linked resource retrieval are deferred.
-- `psutil` is not installed in the locked dev environment; combined parent+child process-tree RSS requires external OS tooling or optional `psutil`.
+- `psutil` (`psutil>=7.2.2`) is included in the `dev` dependency group for parent+child process-tree RSS measurement; core runtime execution does not require `psutil`.

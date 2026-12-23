@@ -86,7 +86,7 @@ def register_trusted_mcp_tool(
         )
 
     ns_name = discovered.namespaced_name
-    version_with_fp = f"{trust_config.version}-{approved_fp[:12]}"
+    version_with_fp = f"{trust_config.version}-{approved_fp}"
     description = (
         trust_config.description_override
         if trust_config.description_override is not None
@@ -152,4 +152,7 @@ def register_trusted_mcp_tool(
         side_effect=trust_config.side_effect,
         version=version_with_fp,
         description=description,
+        idempotency_param_name=(
+            trust_config.idempotency_param_name if trust_config.supports_idempotency_key else None
+        ),
     )

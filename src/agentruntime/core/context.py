@@ -75,8 +75,9 @@ class InMemoryRunContext:
         initial_inputs: Mapping[str, Any] | None = None,
         run_id: str | None = None,
         emit_initial_event: bool = True,
+        now: UtcDatetime | None = None,
     ) -> None:
-        now = utc_now()
+        now = now if now is not None else utc_now()
         self.workflow = workflow
         self.run_id = run_id or f"run_{uuid4().hex[:16]}"
         self.correlation_id = f"corr_{uuid4().hex[:16]}"

@@ -158,3 +158,10 @@ AgentRuntime therefore **does not claim universal exactly-once external executio
 - **Operation ledger outcome tracking:** Tool timeouts or ambiguous post-dispatch failures in the agent loop record `outcome_unknown` for side-effecting tools and `failed` for `PURE`/`READ_ONLY` or pre-dispatch validation errors.
 - **Bounded JSON Schema validation:** Structured agent outputs and external schemas validate exclusively against Draft 2020-12 or Draft-07 using `jsonschema` with remote `$ref`/`$id` blocked, local `#/` references depth- and cycle-checked, unsupported keywords rejected, and size/depth/node limits enforced.
 - **Policy fingerprint fail-closed:** Approvals bind to the content-fingerprinted `policy_version` (`<policy_id>:<version>:<sha256>`). Resuming under a changed policy version or rule fingerprint never reuses an earlier approval and fails closed to a fresh `WAITING_APPROVAL` request.
+
+## MCP Integration Semantics (Stage 8)
+
+- **Discovery vs. authorization:** `MCPClient.discover_tools()` validates tool names, schemas, and limits, computing a full 64-character SHA-256 `definition_fingerprint` and `server_config_fingerprint`, without granting execution permission.
+- **Full fingerprint binding:** `register_trusted_mcp_tool()` registers tools under `mcp.<server_id>.<remote_name>` with `version = <trust_version>-<full_sha256_fingerprint>`, binding `ApprovalRequest.tool_version`, `authorization_audit`, and `operation_ledger` to the full fingerprint.
+- **Runtime-mediated cooperative idempotency:** When `MCPToolTrustConfig.supports_idempotency_key=True` (and the schema declares `idempotency_param_name`), `AgentLoopRunner` injects the runtime-owned `logical_operation_id` into that argument before dispatch and records it in `operation_ledger.external_idempotency_key`.
+- **Ambiguous non-idempotent recovery:** If an agent run crashes after `operation_ledger` records `dispatched` for a `NON_IDEMPOTENT` tool (local or MCP) without a committed outcome, `resume()` transitions the operation to `outcome_unknown` (`UNKNOWN_OUTCOME`) instead of blindly re-invoking the handler.

@@ -484,6 +484,29 @@ class AgentLoopRunner:
 
         # Record operation dispatch in the shared Stage 5 operation ledger.
         if self._persistence is not None:
+            existing_op = await self._persistence.get_operation_ledger(logical_operation_id)
+            if (
+                existing_op is not None
+                and existing_op.dispatch_state in {"dispatched", "outcome_unknown"}
+                and tool_entry.side_effect is SideEffectCategory.NON_IDEMPOTENT
+            ):
+                if existing_op.dispatch_state == "dispatched":
+                    await self._persistence.record_operation_outcome(
+                        logical_operation_id=logical_operation_id,
+                        dispatch_state="outcome_unknown",
+                        outcome_evidence={"reason": "interrupted_non_idempotent_dispatch"},
+                    )
+                return (
+                    "failed",
+                    None,
+                    "UNKNOWN_OUTCOME",
+                    (
+                        f"Operation '{logical_operation_id}' was already dispatched with "
+                        "unknown outcome and cannot be safely repeated."
+                    ),
+                    None,
+                )
+
             external_key = (
                 logical_operation_id
                 if tool_entry.side_effect
@@ -491,12 +514,15 @@ class AgentLoopRunner:
                 else None
             )
             if external_key is not None:
-                accepts_key = (
-                    tool_entry.input_model is not None
+                param_name: str | None = tool_entry.idempotency_param_name
+                if (
+                    param_name is None
+                    and tool_entry.input_model is not None
                     and "idempotency_key" in tool_entry.input_model.model_fields
-                )
-                if accepts_key and "idempotency_key" not in args:
-                    args["idempotency_key"] = external_key
+                ):
+                    param_name = "idempotency_key"
+                if param_name is not None and param_name not in args:
+                    args[param_name] = external_key
             request_fp = sha256_hex(
                 {
                     "handler_name": tool_entry.name,

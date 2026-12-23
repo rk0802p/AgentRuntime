@@ -42,6 +42,7 @@ class RegisteredFunction:
     side_effect: SideEffectCategory = SideEffectCategory.PURE
     input_model: type[BaseModel] | None = None
     output_model: type[BaseModel] | None = None
+    idempotency_param_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class RegisteredTool:
     description: str = ""
     input_model: type[BaseModel] | None = None
     output_model: type[BaseModel] | None = None
+    idempotency_param_name: str | None = None
 
 
 def _is_async_handler(handler: HandlerCallable) -> bool:
@@ -214,6 +216,7 @@ class ToolRegistry:
         description: str = "",
         input_model: type[BaseModel] | None = None,
         output_model: type[BaseModel] | None = None,
+        idempotency_param_name: str | None = None,
     ) -> RegisteredTool:
         """Register a local tool handler under a unique name."""
         if name in self._entries:
@@ -231,6 +234,7 @@ class ToolRegistry:
             description=description,
             input_model=input_model,
             output_model=output_model,
+            idempotency_param_name=idempotency_param_name,
         )
         self._entries[name] = entry
         return entry

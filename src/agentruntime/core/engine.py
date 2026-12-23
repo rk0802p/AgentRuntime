@@ -314,6 +314,7 @@ class ExecutionEngine:
                     initial_inputs=inputs,
                     run_id=run_id,
                     emit_initial_event=False,
+                    now=self._clock.now() if self._clock is not None else None,
                 )
                 deadline_at = ctx.created_at + timedelta(seconds=workflow.runtime.timeout_seconds)
                 ctx.run_context = ctx.run_context.model_copy(update={"deadline_at": deadline_at})
@@ -358,6 +359,7 @@ class ExecutionEngine:
                     workflow=workflow,
                     initial_inputs=inputs,
                     run_id=run_id,
+                    now=self._clock.now() if self._clock is not None else None,
                 )
                 deadline_at = ctx.created_at + timedelta(seconds=workflow.runtime.timeout_seconds)
                 ctx.run_context = ctx.run_context.model_copy(update={"deadline_at": deadline_at})

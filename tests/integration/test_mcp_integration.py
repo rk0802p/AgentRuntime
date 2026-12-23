@@ -790,3 +790,212 @@ def test_subprocess_crash_after_mcp_tool_result_reuses_persisted_result(tmp_path
     import asyncio
 
     asyncio.run(_resume())
+
+
+async def test_mcp_full_fingerprint_in_registered_version(tmp_path: Path) -> None:
+    cfg = _fixture_config(store_path=tmp_path / "fp.json", allowed_tools=("echo",))
+    async with MCPClient(cfg) as client:
+        disc = await client.discover_tools()
+        echo = next(t for t in disc.tools if t.remote_name == "echo")
+        tools = ToolRegistry()
+        entry = register_trusted_mcp_tool(
+            tools,
+            client=client,
+            discovered=echo,
+            trust_config=MCPToolTrustConfig(
+                server_id=cfg.server_id,
+                remote_name="echo",
+                side_effect=SideEffectCategory.PURE,
+            ),
+        )
+        assert entry.version == f"1.0.0-{echo.definition_fingerprint}"
+        assert len(echo.definition_fingerprint) == 64
+
+
+async def test_runtime_mediated_mcp_idempotency_through_agent_and_ledger(tmp_path: Path) -> None:
+    store_path = tmp_path / "agent_idem.json"
+    db_path = tmp_path / "agent_idem.db"
+    cfg = _fixture_config(store_path=store_path, allowed_tools=("idempotent_write",))
+    async with MCPClient(cfg) as client:
+        disc = await client.discover_tools()
+        idem = next(t for t in disc.tools if t.remote_name == "idempotent_write")
+        tools = ToolRegistry()
+        register_trusted_mcp_tool(
+            tools,
+            client=client,
+            discovered=idem,
+            trust_config=MCPToolTrustConfig(
+                server_id=cfg.server_id,
+                remote_name="idempotent_write",
+                side_effect=SideEffectCategory.IDEMPOTENT,
+                supports_idempotency_key=True,
+                idempotency_param_name="idempotency_key",
+            ),
+        )
+        providers = ProviderRegistry()
+        providers.register(
+            "mock",
+            MockModelProvider(
+                [
+                    # Model intentionally omits idempotency_key; runtime must inject it.
+                    mock_tool_calls_response(
+                        [
+                            (
+                                "c1",
+                                "mcp.local_fixture.idempotent_write",
+                                {"target": "ledger-doc", "value": "v1"},
+                            )
+                        ]
+                    ),
+                    mock_final_response(content="idem-done"),
+                ]
+            ),
+            default_model="mock-v1",
+        )
+        policy = SecurityPolicy(
+            policy_id="allow-idem",
+            version="1.0.0",
+            rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+        )
+        wf = WorkflowDefinition(
+            name="agent-idem-wf",
+            version="1.0.0",
+            steps=(
+                StepDefinition(
+                    id="agent_1",
+                    type=StepType.AGENT,
+                    provider="mock",
+                    allowed_tools=("mcp.local_fixture.idempotent_write",),
+                    inputs={"task": "Write idempotently."},
+                ),
+            ),
+        )
+        async with SQLiteDatabase(db_path) as db:
+            persistence = SQLitePersistence(db)
+            engine = ExecutionEngine(
+                tool_registry=tools,
+                provider_registry=providers,
+                persistence=persistence,
+                security_policy=policy,
+            )
+            res = await engine.run(wf)
+            assert res.status is RunStatus.SUCCEEDED
+
+            store = _load_fixture_store(store_path)
+            writes = store["idempotent_writes"]
+            assert len(writes) == 1
+            op_key = next(iter(writes.keys()))
+            ledger_entry = await persistence.get_operation_ledger(op_key)
+            assert ledger_entry is not None
+            assert ledger_entry.external_idempotency_key == op_key
+            assert ledger_entry.dispatch_state == "succeeded"
+
+
+async def test_crash_after_dispatched_non_idempotent_mcp_does_not_repeat(tmp_path: Path) -> None:
+    store_path = tmp_path / "non_idem_crash.json"
+    db_path = tmp_path / "non_idem_crash.db"
+    cfg = _fixture_config(store_path=store_path, allowed_tools=("approval_required_write",))
+    async with MCPClient(cfg) as client:
+        disc = await client.discover_tools()
+        write_tool = next(t for t in disc.tools if t.remote_name == "approval_required_write")
+        tools = ToolRegistry()
+        register_trusted_mcp_tool(
+            tools,
+            client=client,
+            discovered=write_tool,
+            trust_config=MCPToolTrustConfig(
+                server_id=cfg.server_id,
+                remote_name="approval_required_write",
+                side_effect=SideEffectCategory.NON_IDEMPOTENT,
+            ),
+        )
+        providers = ProviderRegistry()
+        providers.register(
+            "mock",
+            MockModelProvider(
+                [
+                    mock_tool_calls_response(
+                        [
+                            (
+                                "c1",
+                                "mcp.local_fixture.approval_required_write",
+                                {"target": "x", "content": "y"},
+                            )
+                        ]
+                    ),
+                    mock_final_response(content="should-see-unknown-outcome"),
+                ]
+            ),
+            default_model="mock-v1",
+        )
+        policy = SecurityPolicy(
+            policy_id="allow-p",
+            version="1.0.0",
+            rules=(PolicyRule(id="allow-all", effect=PolicyDecision.ALLOW),),
+        )
+        wf = WorkflowDefinition(
+            name="non-idem-crash-wf",
+            version="1.0.0",
+            steps=(
+                StepDefinition(
+                    id="agent_1",
+                    type=StepType.AGENT,
+                    provider="mock",
+                    allowed_tools=("mcp.local_fixture.approval_required_write",),
+                    inputs={"task": "Write once."},
+                ),
+            ),
+        )
+        async with SQLiteDatabase(db_path) as db:
+            persistence = SQLitePersistence(db)
+            engine = ExecutionEngine(
+                tool_registry=tools,
+                provider_registry=providers,
+                persistence=persistence,
+                security_policy=policy,
+            )
+
+            # Seed an interrupted run where the model requested the tool and
+            # operation_ledger already recorded 'dispatched' before crashing.
+            paused_or_run = await engine.run(wf)
+            assert paused_or_run.status is RunStatus.SUCCEEDED
+            assert len(_load_fixture_store(store_path)["approvals"]) == 1
+
+            # Verify ledger entry blocks blind re-dispatch if reset to dispatched.
+            cur = await db.connection.execute(
+                "SELECT logical_operation_id FROM operation_ledger LIMIT 1"
+            )
+            row = await cur.fetchone()
+            await cur.close()
+            assert row is not None
+            op_id = str(row[0])
+            async with db.transaction() as conn:
+                await conn.execute(
+                    "UPDATE operation_ledger SET dispatch_state = 'dispatched' "
+                    "WHERE logical_operation_id = ?",
+                    (op_id,),
+                )
+                await conn.execute(
+                    "UPDATE agent_tool_requests SET status = 'pending' "
+                    "WHERE logical_operation_id = ?",
+                    (op_id,),
+                )
+                await conn.execute(
+                    "UPDATE runs SET status = 'running' WHERE run_id = ?",
+                    (paused_or_run.run_id,),
+                )
+                await conn.execute(
+                    "UPDATE step_runs SET status = 'running' WHERE run_id = ?",
+                    (paused_or_run.run_id,),
+                )
+                await conn.execute(
+                    "UPDATE agent_sessions SET status = 'running' WHERE run_id = ?",
+                    (paused_or_run.run_id,),
+                )
+            resumed = await engine.resume(paused_or_run.run_id)
+            assert resumed.status is RunStatus.SUCCEEDED
+            # Still only 1 external effect — the non-idempotent MCP tool was NOT repeated!
+            assert len(_load_fixture_store(store_path)["approvals"]) == 1
+            ledger_after = await persistence.get_operation_ledger(op_id)
+            assert ledger_after is not None
+            assert ledger_after.dispatch_state == "outcome_unknown"
