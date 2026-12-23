@@ -1,0 +1,83 @@
+{
+  "name": "support_triage",
+  "version": "1.0.0",
+  "description": "Validate ticket, classify and lookup synthetic policy, draft reply, obtain approval, and send via simulated outbox.",
+  "runtime": {
+    "max_concurrency": 2,
+    "timeout_seconds": 120.0
+  },
+  "budget": {
+    "max_model_calls": 5,
+    "max_tool_calls": 5,
+    "max_agent_iterations": 5
+  },
+  "steps": [
+    {
+      "id": "validate_ticket",
+      "type": "function",
+      "function": "ticket.validate",
+      "outputs": ["ticket", "ticket_id"]
+    },
+    {
+      "id": "triage_agent",
+      "type": "agent",
+      "provider": "mock-triage",
+      "allowed_tools": ["policy.lookup"],
+      "depends_on": [
+        { "step_id": "validate_ticket", "required_output": "ticket" }
+      ],
+      "input_refs": {
+        "ticket": { "step_id": "validate_ticket", "output_key": "ticket" }
+      },
+      "inputs": {
+        "task": "Classify the ticket, look up the matching policy, and draft a structured reply."
+      },
+      "outputs": ["ticket_id", "category", "policy_id", "proposed_reply", "escalate", "source"]
+    },
+    {
+      "id": "validate_response",
+      "type": "function",
+      "function": "response.validate",
+      "depends_on": [
+        { "step_id": "triage_agent" }
+      ],
+      "input_refs": {
+        "ticket_id": { "step_id": "triage_agent", "output_key": "ticket_id" },
+        "category": { "step_id": "triage_agent", "output_key": "category" },
+        "policy_id": { "step_id": "triage_agent", "output_key": "policy_id" },
+        "proposed_reply": { "step_id": "triage_agent", "output_key": "proposed_reply" },
+        "escalate": { "step_id": "triage_agent", "output_key": "escalate" },
+        "source": { "step_id": "triage_agent", "output_key": "source" }
+      },
+      "outputs": ["draft", "ticket_id", "proposed_reply", "category"]
+    },
+    {
+      "id": "send_simulated",
+      "type": "tool",
+      "tool": "support.send_simulated",
+      "depends_on": [
+        { "step_id": "validate_response", "required_output": "proposed_reply" }
+      ],
+      "input_refs": {
+        "ticket_id": { "step_id": "validate_response", "output_key": "ticket_id" },
+        "proposed_reply": { "step_id": "validate_response", "output_key": "proposed_reply" }
+      },
+      "outputs": ["sent", "deduplicated", "message_id", "ticket_id"],
+      "approval": "required"
+    },
+    {
+      "id": "record_outcome",
+      "type": "function",
+      "function": "outcome.record",
+      "depends_on": [
+        { "step_id": "send_simulated", "required_output": "message_id" }
+      ],
+      "input_refs": {
+        "ticket_id": { "step_id": "send_simulated", "output_key": "ticket_id" },
+        "message_id": { "step_id": "send_simulated", "output_key": "message_id" },
+        "deduplicated": { "step_id": "send_simulated", "output_key": "deduplicated" }
+      },
+      "outputs": ["ticket_id", "message_id", "deduplicated", "status"]
+    }
+  ]
+}

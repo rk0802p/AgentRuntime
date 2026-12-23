@@ -33,6 +33,8 @@ Python functions and external MCP server processes execute with the privileges o
 | Expired/rejected approval reused | Persist expiry and status; atomic single-winner transitions; checked pre-dispatch | Implemented (Stage 6) |
 | Runaway agent loop / unbounded spend | Persistent call, iteration, repeated-tool, invalid-response, and context budgets | Implemented (Stage 7) |
 | Unauthorized provider redirection | Explicit provider registry; trusted credentials only; no URLs from model output | Implemented (Stage 7) |
+| Unauthorized HTTP API access / privilege escalation | Server-side bearer tokens (`hmac.compare_digest`), RBAC (`reader`/`executor`/`operator`), no query-param tokens, strict schemas forbid spoofed `decided_by`, CORS disabled by default, loopback `127.0.0.1` binding | Implemented (Stage 10) |
+| Oversized HTTP request DoS | Actual body-byte limit middleware (`413`) independent of `Content-Length` header | Implemented (Stage 10) |
 
 ## Explicitly Out of Scope
 

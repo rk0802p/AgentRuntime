@@ -1,0 +1,27 @@
+{
+  "account_access": {
+    "policy_id": "POL-ACC-001",
+    "title": "Password Reset Verification",
+    "guidance": "Direct synthetic user to the self-service reset flow; never request passwords."
+  },
+  "technical_issue": {
+    "policy_id": "POL-TECH-002",
+    "title": "API Timeout Troubleshooting",
+    "guidance": "Request correlation ID and check status page before escalating."
+  },
+  "billing_question": {
+    "policy_id": "POL-BILL-003",
+    "title": "Invoice Clarification",
+    "guidance": "Verify invoice reference ID; escalate refunds above $100 to billing team."
+  },
+  "general_inquiry": {
+    "policy_id": "POL-GEN-004",
+    "title": "Product Feature Guidance",
+    "guidance": "Share documented feature limits clearly without making roadmap promises."
+  },
+  "escalation_required": {
+    "policy_id": "POL-ESC-005",
+    "title": "Human Escalation",
+    "guidance": "Pause automated response and route ticket directly to on-call operator."
+  }
+}

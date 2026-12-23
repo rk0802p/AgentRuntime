@@ -1,0 +1,8 @@
+diff --git a/app.py b/app.py
+index 1111111..2222222 100644
+--- a/app.py
++++ b/app.py
+@@ -1,5 +1,6 @@
+ def fetch_profile(user_id: str) -> dict[str, str]:
++    # Missing input validation and timeout guard in synthetic fixture.
+     return {"user_id": user_id, "status": "ok"}

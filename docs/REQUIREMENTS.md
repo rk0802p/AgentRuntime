@@ -19,7 +19,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | R13 | Structured tracing | 9 | `src/agentruntime/observability/`, `src/agentruntime/persistence/migrations/v007_observability.py` | `tests/integration/test_observability_and_replay.py`, `examples/observability_demos.py` | PASS |
 | R14 | Side-effect-free replay | 9 | `src/agentruntime/replay/` | `tests/integration/test_observability_and_replay.py`, `examples/observability_demos.py` | PASS |
 | R15 | Developer interfaces (SDK/CLI/API) | 10 | `src/agentruntime/application/`, `src/agentruntime/sdk/`, `src/agentruntime/cli/`, `src/agentruntime/api/`, `src/agentruntime/mcp/server.py` | `tests/integration/test_stage10_interfaces.py`, `examples/interfaces_demos.py` | PASS |
-| R16 | Reference workflows | 11 | Pending | Pending | NOT STARTED |
+| R16 | Reference workflows | 11 | `examples/repository_reviewer/`, `examples/data_quality_agent/`, `examples/support_triage/` | `tests/integration/test_stage11_reference_workflows.py`, `examples/*/demo.py` | PASS |
 | R17 | Fault injection | 12 | Pending | Pending | NOT STARTED |
 | R18 | Reproducible benchmarks | 12 | Pending | Pending | NOT STARTED |
 | R19 | Installable release | 13 | Pending | Pending | NOT STARTED |

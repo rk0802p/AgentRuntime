@@ -77,7 +77,7 @@ AgentRuntime is a local-first durable execution engine structured around a clean
 - `replay/` reads recorded events/payloads and never imports or invokes live providers or tool handlers.
 - `cli/` and `api/` are thin clients over the shared application service.
 
-## Current Implemented Components (Stage 9)
+## Current Implemented Components (Stage 10)
 
 - `src/agentruntime/models/`: Immutable strict Pydantic v2 contracts with deep-frozen mappings (`MappingProxyType` / `tuple`), UTC timestamps, canonical JSON, and SHA-256 hashing.
 - `src/agentruntime/core/state_machine.py`: Pure explicit transition tables for `RunStatus`, `StepStatus`, and `ApprovalStatus`.
@@ -96,6 +96,10 @@ AgentRuntime is a local-first durable execution engine structured around a clean
 - `src/agentruntime/mcp/`: Official MCP Python SDK (`mcp==2.4.0`, optional extra `mcp`) integration for local `stdio` subprocess servers (`config.py`, `error_mapping.py`, `schema_validation.py`, `result_normalization.py`, `discovery.py`, `connection.py`, `client.py`, `registry_adapter.py`, `server.py`). External tools register into the existing `ToolRegistry` under `mcp.<server_id>.<remote_name>` and reuse the shared authorization, approval, ledger, budget, and recovery pipeline. See [MCP Integration Guide](MCP_INTEGRATION.md).
 - `src/agentruntime/observability/`: Isolated OpenTelemetry tracing (`opentelemetry-sdk==1.46.2`, optional extra `otel`), `LocalJsonSpanExporter`, redacted `StructuredLogger` (`sys.stderr`/file only, safe for MCP stdio), `RuntimeMetrics`, SQLite-reconciled `compute_persisted_metrics`, and read-only `ExecutionInspector`. See [Observability Guide](OBSERVABILITY.md).
 - `src/agentruntime/replay/`: Strictly read-only `ReplayEngine`, `project_execution_events`, and `verify_and_build_replay_report` with zero live model, tool, or MCP connections. See [Replay Guide](REPLAY.md).
+- `src/agentruntime/application/`: Shared `ApplicationService`, `RuntimeConfiguration`, `ApiConfiguration`, `ApiRole`, and `ApiTokenCredential` owning workflow registration, durable run submission, execution, resume, cancellation, approvals, inspection, metrics, trace export, and replay.
+- `src/agentruntime/sdk/`: Public async context-manager `Runtime`, `Workflow` (`from_file`, `from_json`, `from_dict`, `from_definition`; JSON-only), `RunResult`, `SubmittedRun`, and error exports. See [SDK Guide](SDK.md).
+- `src/agentruntime/cli/`: Typer + Rich console script `agentruntime` (`init`, `doctor`, `db`, `workflow`, `run`, `approval`, `events`, `trace`, `metrics`, `replay`, `serve`) with clean `--json` stdout and standardized exit codes. See [CLI Guide](CLI.md).
+- `src/agentruntime/api/`: Optional FastAPI + Uvicorn local loopback REST API (`create_app`) with bearer-token RBAC (`reader`, `executor`, `operator`), actual body-byte limit middleware (`413`), strict Pydantic schemas, and consistent error envelopes. See [API Guide](API.md).
 
 ## Related Documents
 

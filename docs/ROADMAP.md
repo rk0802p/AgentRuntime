@@ -24,7 +24,7 @@
 - [x] **Stage 8** — MCP client and server integration
 - [x] **Stage 9** — Event inspection, observability, and execution replay
 - [x] **Stage 10** — Python SDK, CLI, and local REST API
-- [ ] **Stage 11** — Realistic reference workflows
+- [x] **Stage 11** — Realistic reference workflows
 - [ ] **Stage 12** — Reliability testing, fault injection, and performance benchmarks
 - [ ] **Stage 13** — Documentation, packaging, and release
 - [ ] **Stage 14** — Optional visual dashboard and framework integrations

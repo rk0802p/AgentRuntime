@@ -1,0 +1,142 @@
+{
+  "name": "data_quality_agent",
+  "version": "1.0.0",
+  "description": "Hybrid parallel workflow combining deterministic CSV validation with bounded AI explanation.",
+  "runtime": {
+    "max_concurrency": 4,
+    "timeout_seconds": 120.0
+  },
+  "budget": {
+    "max_model_calls": 3,
+    "max_tool_calls": 2,
+    "max_agent_iterations": 3
+  },
+  "steps": [
+    {
+      "id": "load_csv",
+      "type": "function",
+      "function": "dq.load_csv",
+      "outputs": ["dataset", "columns", "rows", "record_count", "column_count"]
+    },
+    {
+      "id": "validate_schema",
+      "type": "function",
+      "function": "dq.validate_schema",
+      "depends_on": [
+        { "step_id": "load_csv", "required_output": "rows" }
+      ],
+      "input_refs": {
+        "columns": { "step_id": "load_csv", "output_key": "columns" },
+        "rows": { "step_id": "load_csv", "output_key": "rows" }
+      },
+      "outputs": [
+        "schema_valid",
+        "missing_columns",
+        "invalid_type_count",
+        "out_of_range_count",
+        "validation_errors"
+      ]
+    },
+    {
+      "id": "detect_missing",
+      "type": "function",
+      "function": "dq.detect_missing",
+      "depends_on": [
+        { "step_id": "load_csv", "required_output": "rows" }
+      ],
+      "input_refs": {
+        "columns": { "step_id": "load_csv", "output_key": "columns" },
+        "rows": { "step_id": "load_csv", "output_key": "rows" }
+      },
+      "outputs": ["missing_by_column", "total_missing"]
+    },
+    {
+      "id": "detect_duplicates",
+      "type": "function",
+      "function": "dq.detect_duplicates",
+      "depends_on": [
+        { "step_id": "load_csv", "required_output": "rows" }
+      ],
+      "input_refs": {
+        "columns": { "step_id": "load_csv", "output_key": "columns" },
+        "rows": { "step_id": "load_csv", "output_key": "rows" }
+      },
+      "outputs": ["duplicate_count"],
+      "retry_policy": {
+        "max_attempts": 2,
+        "initial_delay_seconds": 0.0,
+        "max_delay_seconds": 0.0
+      }
+    },
+    {
+      "id": "compute_stats",
+      "type": "function",
+      "function": "dq.compute_stats",
+      "depends_on": [
+        { "step_id": "load_csv", "required_output": "rows" }
+      ],
+      "input_refs": {
+        "rows": { "step_id": "load_csv", "output_key": "rows" }
+      },
+      "outputs": ["score_stats"]
+    },
+    {
+      "id": "merge_findings",
+      "type": "function",
+      "function": "dq.merge_findings",
+      "depends_on": [
+        { "step_id": "validate_schema", "required_output": "validation_errors" },
+        { "step_id": "detect_missing", "required_output": "missing_by_column" },
+        { "step_id": "detect_duplicates", "required_output": "duplicate_count" },
+        { "step_id": "compute_stats", "required_output": "score_stats" }
+      ],
+      "input_refs": {
+        "dataset": { "step_id": "load_csv", "output_key": "dataset" },
+        "record_count": { "step_id": "load_csv", "output_key": "record_count" },
+        "column_count": { "step_id": "load_csv", "output_key": "column_count" },
+        "schema_valid": { "step_id": "validate_schema", "output_key": "schema_valid" },
+        "missing_columns": { "step_id": "validate_schema", "output_key": "missing_columns" },
+        "invalid_type_count": { "step_id": "validate_schema", "output_key": "invalid_type_count" },
+        "out_of_range_count": { "step_id": "validate_schema", "output_key": "out_of_range_count" },
+        "validation_errors": { "step_id": "validate_schema", "output_key": "validation_errors" },
+        "missing_by_column": { "step_id": "detect_missing", "output_key": "missing_by_column" },
+        "duplicate_count": { "step_id": "detect_duplicates", "output_key": "duplicate_count" },
+        "score_stats": { "step_id": "compute_stats", "output_key": "score_stats" }
+      },
+      "outputs": ["metrics"]
+    },
+    {
+      "id": "explain_findings",
+      "type": "agent",
+      "provider": "mock-explainer",
+      "depends_on": [
+        { "step_id": "merge_findings", "required_output": "metrics" }
+      ],
+      "input_refs": {
+        "metrics": { "step_id": "merge_findings", "output_key": "metrics" }
+      },
+      "inputs": {
+        "task": "Explain the computed data quality metrics without altering any numbers."
+      },
+      "outputs": ["summary", "source", "claimed_record_count", "claimed_duplicate_count", "prioritized_actions"]
+    },
+    {
+      "id": "validate_report",
+      "type": "function",
+      "function": "dq.validate_report",
+      "depends_on": [
+        { "step_id": "merge_findings", "required_output": "metrics" },
+        { "step_id": "explain_findings" }
+      ],
+      "input_refs": {
+        "metrics": { "step_id": "merge_findings", "output_key": "metrics" },
+        "summary": { "step_id": "explain_findings", "output_key": "summary" },
+        "source": { "step_id": "explain_findings", "output_key": "source" },
+        "claimed_record_count": { "step_id": "explain_findings", "output_key": "claimed_record_count" },
+        "claimed_duplicate_count": { "step_id": "explain_findings", "output_key": "claimed_duplicate_count" },
+        "prioritized_actions": { "step_id": "explain_findings", "output_key": "prioritized_actions" }
+      },
+      "outputs": ["report", "grounded"]
+    }
+  ]
+}

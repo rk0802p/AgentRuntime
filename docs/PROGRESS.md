@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 10 — Python SDK, CLI, and local REST API
-- Overall progress: 11 / 14 mandatory stages verified (Stages 0–10)
+- Current stage: Stage 11 — Realistic reference workflows and end-to-end product demonstrations
+- Overall progress: 12 / 14 mandatory stages verified (Stages 0–11)
 - Current branch: `main`
-- Last verified commit: `784fb0c` (Stage 9)
+- Last verified commit: `fe92129` (Stage 10)
 - Last verification date: 2026-12-23
 
 ## Completed stages
@@ -22,7 +22,8 @@
 | 7 | PASS | `fd1679c` (+ closure `37fe27a`) | `pytest` (355 passed; 14 agent + 18 closure), `ruff check`, `ruff format --check`, `mypy --strict` (52 source files), `examples/agent_demos.py` A–D verified |
 | 8 | PASS | `acb0e2c` (+ closure `9150e0d`) | `pytest` (370 passed; 15 MCP), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/mcp_demos.py` A–E verified |
 | 9 | PASS | `784fb0c` | `pytest` (381 passed; 8 observability/replay), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/observability_demos.py` A–E verified |
-| 10 | PASS | Pending | `pytest` (full suite + 6 Stage 10 interface tests), `ruff check`, `ruff format --check`, `mypy --strict` (95 files), wheel build, `examples/interfaces_demos.py` verified |
+| 10 | PASS | `fe92129` | `pytest` (387 passed; +4 closure tests), isolated core/cli/api wheel installs, real loopback HTTP subprocess, `ruff`, `mypy --strict` |
+| 11 | PASS | Pending | `pytest` (full suite + 11 Stage 11 `REF-001`–`REF-015` tests), all 3 reference demos, `ruff`, `mypy --strict` |
 
 ## Current implementation
 
@@ -109,7 +110,13 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
   - Warm API `/health` (`n=10` avg): `2.4 ms`
   - Cross-interface consistency verified across SDK, CLI, and FastAPI REST API (`replay_status=verified`, `live_calls=0`).
 
+- Stage 11 reference workflows benchmark (Windows 11, Python 3.11.9, SQLite `WAL`/`FULL`, `n=3` full end-to-end cold-DB demo runs incl. replay):
+  - `repository_reviewer`: median `581.94 ms` (min `575.59`, max `585.04`), RSS `49.88 MB`
+  - `data_quality_agent`: median `578.62 ms` (min `570.24`, max `614.67`), RSS `50.02 MB`
+  - `support_triage`: median `601.63 ms` (min `600.02`, max `611.26`), RSS `50.13 MB`
+  - Cross-interface consistency verified across SDK, CLI, REST API, and Management MCP server (`REF-015`).
+
 ## Next actions
 
-- Next required feature: Stage 11 — Realistic reference workflows.
-- Dependencies: Stage 10 complete and awaiting review.
+- Next required feature: Stage 12 — Reliability testing, fault injection, and performance benchmarks.
+- Dependencies: Stage 11 complete and awaiting review.

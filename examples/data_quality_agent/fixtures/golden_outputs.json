@@ -1,0 +1,20 @@
+{
+  "clean.csv": {
+    "record_count": 4,
+    "column_count": 3,
+    "missing_by_column": {"id": 0, "score": 0, "category": 0},
+    "duplicate_count": 0,
+    "invalid_type_count": 0,
+    "out_of_range_count": 0,
+    "score_stats": {"count": 4, "min": 70.0, "max": 100.0, "mean": 85.0}
+  },
+  "dirty.csv": {
+    "record_count": 5,
+    "column_count": 3,
+    "missing_by_column": {"id": 0, "score": 2, "category": 0},
+    "duplicate_count": 1,
+    "invalid_type_count": 1,
+    "out_of_range_count": 1,
+    "score_stats": {"count": 2, "min": 80.0, "max": 150.0, "mean": 115.0}
+  }
+}

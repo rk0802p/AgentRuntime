@@ -47,3 +47,10 @@ This document records deliberate boundaries and known limitations honestly.
 - Buffered in-memory OpenTelemetry spans that have not been flushed before an abrupt `os._exit()` / `SIGKILL` crash are not exported; durable SQLite execution records remain authoritative and available for replay.
 - `ReplayEngine` detects sequence gaps, invalid transitions, and corrupted checkpoint checksums, but checksums in a local SQLite file are not tamper-proof against an attacker with direct write access to the host filesystem.
 - Legacy runs or runs recorded under `metadata_only` policy cannot guarantee `full_structured` payload reconstruction and honestly report `INCOMPLETE` or warnings when retained outputs are absent.
+
+## Stage 10 — Developer Interfaces (SDK, CLI, Local REST API) Limitations
+
+- **Local loopback API scope only:** The FastAPI REST API binds to `127.0.0.1` by default, disables CORS unless explicitly configured, and uses static server-side bearer tokens (`reader`, `executor`, `operator`). It is **not** intended for direct public internet exposure without TLS, external identity management, rate limiting, and a dedicated deployment threat model.
+- **Explicit execution trigger for `202 Accepted`:** Durable async submissions persist a `PENDING` run without launching an unbounded in-memory background worker queue; callers must invoke `POST /api/v1/runs/{run_id}/resume` or pass `execute_now: true`.
+- **Single active execution per writable owner:** `ExecutionEngine` allows one active workflow run at a time (`ENGINE_BUSY`) behind `DatabaseOwnerLock`. Read-only CLI/SDK inspection uses `SQLiteDatabase(..., read_only=True)` without acquiring the lock.
+- **JSON-only workflow definitions:** YAML loading is intentionally rejected (`UNSUPPORTED_WORKFLOW_FORMAT`) in v1 to avoid parser ambiguity and object-construction risks.

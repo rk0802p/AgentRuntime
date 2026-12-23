@@ -1,0 +1,80 @@
+{
+  "name": "repository_reviewer",
+  "version": "1.0.0",
+  "description": "Inspect a synthetic repository, run a bounded review agent, validate findings, and write report after human approval.",
+  "runtime": {
+    "max_concurrency": 2,
+    "timeout_seconds": 120.0
+  },
+  "budget": {
+    "max_model_calls": 5,
+    "max_tool_calls": 5,
+    "max_agent_iterations": 5
+  },
+  "steps": [
+    {
+      "id": "inspect_repo",
+      "type": "function",
+      "description": "Enumerate files in the permitted synthetic fixture repository.",
+      "function": "repo.inspect",
+      "outputs": ["repository", "files", "file_count"]
+    },
+    {
+      "id": "get_diff",
+      "type": "function",
+      "description": "Load the synthetic git diff fixture.",
+      "function": "repo.get_diff",
+      "depends_on": [
+        { "step_id": "inspect_repo", "required_output": "repository" }
+      ],
+      "outputs": ["diff_file", "diff"]
+    },
+    {
+      "id": "analyze_changes",
+      "type": "agent",
+      "description": "Bounded agent inspects app.py and produces structured ReviewReport findings.",
+      "provider": "mock-reviewer",
+      "allowed_tools": ["repo.read_file", "repo.search"],
+      "depends_on": [
+        { "step_id": "get_diff", "required_output": "diff" }
+      ],
+      "input_refs": {
+        "diff": { "step_id": "get_diff", "output_key": "diff" }
+      },
+      "inputs": {
+        "task": "Inspect app.py and produce a structured ReviewReport grounded in the fixture."
+      },
+      "outputs": ["repository", "summary", "source", "findings"]
+    },
+    {
+      "id": "validate_review",
+      "type": "function",
+      "description": "Validate structured review findings strictly with Pydantic.",
+      "function": "review.validate",
+      "depends_on": [
+        { "step_id": "analyze_changes" }
+      ],
+      "input_refs": {
+        "repository": { "step_id": "analyze_changes", "output_key": "repository" },
+        "summary": { "step_id": "analyze_changes", "output_key": "summary" },
+        "source": { "step_id": "analyze_changes", "output_key": "source" },
+        "findings": { "step_id": "analyze_changes", "output_key": "findings" }
+      },
+      "outputs": ["valid", "finding_count", "report"]
+    },
+    {
+      "id": "write_report",
+      "type": "tool",
+      "description": "Write the validated report after explicit human approval.",
+      "tool": "report.write",
+      "depends_on": [
+        { "step_id": "validate_review", "required_output": "report" }
+      ],
+      "input_refs": {
+        "report": { "step_id": "validate_review", "output_key": "report" }
+      },
+      "outputs": ["written", "path", "bytes"],
+      "approval": "required"
+    }
+  ]
+}

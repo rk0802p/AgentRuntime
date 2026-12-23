@@ -46,6 +46,7 @@ Approval `decided_by` is **always derived from the verified server-side credenti
 
 ### Executions
 - `POST /api/v1/runs` (`executor`, `202` durable accepted or `200` with `execute_now: true`)
+  - **`202 Accepted` semantics:** `POST /api/v1/runs` (without `execute_now: true`) durably persists a `PENDING` run record in SQLite and returns its `run_id` immediately without spawning an unbounded background task queue. **It does NOT execute automatically** — it requires an explicit execution action (`POST /api/v1/runs/{run_id}/resume`), or `execute_now: true` on submission. If the server terminates after returning `202`, the `PENDING` run remains discoverable via `GET /api/v1/runs?status=pending` and executable after restart.
 - `GET /api/v1/runs` (`reader`)
 - `GET /api/v1/runs/{run_id}` (`reader`)
 - `GET /api/v1/runs/{run_id}/steps` (`reader`)

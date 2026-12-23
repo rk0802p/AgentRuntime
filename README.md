@@ -4,7 +4,7 @@
 
 AgentRuntime provides the underlying infrastructure needed to run multi-step deterministic, agentic, and hybrid workflows reliably on a local machine—without requiring GPUs, Docker, PostgreSQL, Redis, or cloud accounts.
 
-> **Project status:** **Stages 0–8 complete** (`main` @ `acb0e2c`, 370 offline tests passing, `mypy --strict` clean across 63 source files). Next up: Stage 9 (OpenTelemetry tracing and side-effect-free replay).
+> **Project status:** **Stages 0–11 complete** (`main`, Stages 0–11 verified including offline SDK/CLI/API, observability/replay, and 3 reference workflows). Next up: Stage 12 (Reliability testing, fault injection, and performance benchmarks).
 
 ## Why AgentRuntime?
 
@@ -41,8 +41,11 @@ AgentRuntime addresses these runtime-level concerns independently of the specifi
 | 6 | Security & Human Approvals | Default-deny versioned `SecurityPolicy`, `PolicyEvaluator`, `FilesystemGuard`, centralized secret redaction, persistent human approvals bound to exact arguments & policy fingerprints |
 | 7 | Model Providers & Agent Loop | Provider-independent `ModelProvider` contract, offline `MockModelProvider`, optional `GeminiProvider` (live-unverified), durable `AgentLoopRunner`, shared `workflow_budgets`, bounded offline JSON Schema validation (`jsonschema`, Draft 2020-12 / Draft-07) |
 | 8 | MCP Integration | Official MCP Python SDK (`mcp==2.4.0`, optional extra `[mcp]`), local `stdio` subprocess lifecycle, paginated discovery, namespaced tool registration (`mcp.<server>.<tool>`), schema drift detection, shared policy/approval/ledger dispatch, and constrained management MCP server |
+| 9 | Observability & Replay | Optional OpenTelemetry tracing (`[otel]`), local JSON export, SQLite-reconciled metrics, redacted structured logging, read-only side-effect-free `ReplayEngine` |
+| 10 | SDK, CLI & Local REST API | Shared `ApplicationService`, async `Runtime` SDK, Typer/Rich `agentruntime` CLI (`[cli]`), loopback FastAPI REST API (`[api]`) with bearer-token RBAC |
+| 11 | Reference Workflows | Three offline end-to-end reference apps: `examples/repository_reviewer/`, `examples/data_quality_agent/`, `examples/support_triage/` (`REF-001`–`REF-015`) |
 
-**Not yet implemented (Stages 9–13):** OpenTelemetry tracing, side-effect-free replay, public SDK/CLI/REST API, YAML workflow loader, broader fault-injection benchmarks, installable release packaging, and optional dashboard.
+**Not yet implemented (Stages 12–13):** Broader fault-injection benchmarks, final installable release packaging, and optional visual dashboard (Stage 14).
 
 ## Environment & Hardware Constraints
 

@@ -1,0 +1,14 @@
+[
+  {
+    "ticket_id": "T-1001",
+    "customer_name": "Alex Example",
+    "subject": "Cannot reset my password",
+    "body": "The reset link expired twice on my synthetic test account."
+  },
+  {
+    "ticket_id": "T-1002",
+    "customer_name": "Jordan Sample",
+    "subject": "Duplicate invoice question",
+    "body": "I see two pending lines for synthetic invoice INV-42."
+  }
+]
