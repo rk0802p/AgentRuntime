@@ -18,7 +18,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | R12 | MCP integration | 8 | `src/agentruntime/mcp/`, `src/agentruntime/persistence/migrations/v006_mcp.py`, `examples/mcp_fixture_server.py` | `tests/integration/test_mcp_integration.py`, `examples/mcp_demos.py` | PASS |
 | R13 | Structured tracing | 9 | `src/agentruntime/observability/`, `src/agentruntime/persistence/migrations/v007_observability.py` | `tests/integration/test_observability_and_replay.py`, `examples/observability_demos.py` | PASS |
 | R14 | Side-effect-free replay | 9 | `src/agentruntime/replay/` | `tests/integration/test_observability_and_replay.py`, `examples/observability_demos.py` | PASS |
-| R15 | Developer interfaces (SDK/CLI/API) | 10 | Pending | Pending | NOT STARTED |
+| R15 | Developer interfaces (SDK/CLI/API) | 10 | `src/agentruntime/application/`, `src/agentruntime/sdk/`, `src/agentruntime/cli/`, `src/agentruntime/api/`, `src/agentruntime/mcp/server.py` | `tests/integration/test_stage10_interfaces.py`, `examples/interfaces_demos.py` | PASS |
 | R16 | Reference workflows | 11 | Pending | Pending | NOT STARTED |
 | R17 | Fault injection | 12 | Pending | Pending | NOT STARTED |
 | R18 | Reproducible benchmarks | 12 | Pending | Pending | NOT STARTED |

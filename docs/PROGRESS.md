@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 8 — Model Context Protocol (MCP) integration
-- Overall progress: 9 / 14 mandatory stages verified (Stages 0–8)
+- Current stage: Stage 10 — Python SDK, CLI, and local REST API
+- Overall progress: 11 / 14 mandatory stages verified (Stages 0–10)
 - Current branch: `main`
-- Last verified commit: `37fe27a` (Stage 7 closure)
+- Last verified commit: `784fb0c` (Stage 9)
 - Last verification date: 2026-12-23
 
 ## Completed stages
@@ -20,7 +20,9 @@
 | 5 | PASS | `c636191` (+ closure `98559e1`) | `pytest` (309 passed; 17 reliability), `ruff check`, `ruff format --check`, `mypy --strict` (34 source files), `examples/reliability_demos.py` verified |
 | 6 | PASS | `0e7a6fa` (+ fix `6e7f58a`) | `pytest` (323 passed; 14 security), `ruff check`, `ruff format --check`, `mypy --strict` (42 source files), `examples/security_demos.py` verified |
 | 7 | PASS | `fd1679c` (+ closure `37fe27a`) | `pytest` (355 passed; 14 agent + 18 closure), `ruff check`, `ruff format --check`, `mypy --strict` (52 source files), `examples/agent_demos.py` A–D verified |
-| 8 | PASS | Pending | `pytest` (370 passed; 15 MCP), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/mcp_demos.py` A–E verified |
+| 8 | PASS | `acb0e2c` (+ closure `9150e0d`) | `pytest` (370 passed; 15 MCP), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/mcp_demos.py` A–E verified |
+| 9 | PASS | `784fb0c` | `pytest` (381 passed; 8 observability/replay), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/observability_demos.py` A–E verified |
+| 10 | PASS | Pending | `pytest` (full suite + 6 Stage 10 interface tests), `ruff check`, `ruff format --check`, `mypy --strict` (95 files), wheel build, `examples/interfaces_demos.py` verified |
 
 ## Current implementation
 
@@ -100,7 +102,14 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
   - `replay_full_recorded`: median `14.17 ms`, `765 events/sec`, process RSS `82.88 MB`
   - Demos A–E (`uv run python -m examples.observability_demos`): `10` spans exported in Demo A; `2` linked trace segments in Demo B with `0` tool re-invocations; `0` live model/tool calls in Demo C; `INCOMPLETE` reported in Demo D; broken exporter isolated (`3` failures, `1` handler call) in Demo E.
 
+- Stage 10 developer interfaces benchmark (Windows 11, Python 3.11.9, SQLite `WAL`/`FULL`):
+  - SDK runtime init: `103.07 ms`
+  - Warm SDK 2-step run (`n=5` avg): `121.3 ms`
+  - CLI fresh subprocess `run inspect --json`: `818.44 ms`
+  - Warm API `/health` (`n=10` avg): `2.4 ms`
+  - Cross-interface consistency verified across SDK, CLI, and FastAPI REST API (`replay_status=verified`, `live_calls=0`).
+
 ## Next actions
 
-- Next required feature: Stage 10 — Python SDK, CLI, and local REST API.
-- Dependencies: Stage 9 complete and awaiting review.
+- Next required feature: Stage 11 — Realistic reference workflows.
+- Dependencies: Stage 10 complete and awaiting review.

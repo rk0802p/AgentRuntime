@@ -181,3 +181,21 @@ def create_management_server(
         }
 
     return server
+
+
+def create_management_server_from_service(
+    *,
+    service: Any,
+    workflows: Mapping[str, WorkflowDefinition],
+    startable_workflow_names: Sequence[str] = (),
+    server_name: str = "agentruntime-management",
+    extra_secrets: Sequence[str] = (),
+) -> MCPServer:
+    """Build the restricted management MCP server backed by ``ApplicationService``."""
+    return create_management_server(
+        engine=service.engine,
+        workflows=workflows,
+        startable_workflow_names=startable_workflow_names,
+        server_name=server_name,
+        extra_secrets=extra_secrets,
+    )
