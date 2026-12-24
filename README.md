@@ -1,100 +1,265 @@
 # AgentRuntime
 
-**A local-first durable execution engine for AI agents and agentic workflows.**
+**AgentRuntime is a local-first Python execution engine for durable AI agent workflows, providing transactional checkpoints, crash recovery, policy-controlled tool execution, MCP integration, persistent approvals, bounded execution and side-effect-free historical replay.**
 
-AgentRuntime provides the underlying infrastructure needed to run multi-step deterministic, agentic, and hybrid workflows reliably on a local machine—without requiring GPUs, Docker, PostgreSQL, Redis, or cloud accounts.
+> **Release status:** `v0.1.0` (Alpha) — Stages 0–13 complete locally on `main`. Runs offline on modest CPU-only hardware (Windows 11 and Linux, Python `>=3.11`) without Docker, GPUs, Redis, PostgreSQL, or cloud accounts. *Not a production replacement for Temporal, LangGraph, or enterprise orchestration platforms.*
 
-> **Project status:** **Stages 0–11 complete** (`main`, Stages 0–11 verified including offline SDK/CLI/API, observability/replay, and 3 reference workflows). Next up: Stage 12 (Reliability testing, fault injection, and performance benchmarks).
+## Problem Statement
 
-## Why AgentRuntime?
+Multi-step AI agent loops break down quickly when treated as plain `while` loops:
+- Process crashes discard completed work or repeat expensive/side-effecting steps.
+- Model timeouts, rate limits, and ambiguous tool failures cause blind duplicate retries.
+- Unbounded loops burn through model/tool budgets or repeatedly call the same failing tool.
+- Sensitive actions lack persistent human approval gates bound to exact arguments and policy.
+- Post-mortem debugging is impossible without ordered events, traces, and side-effect-free replay.
 
-Basic agent loops often fail when:
-- A model provider times out or rate-limits.
-- The process crashes midway through a multi-step workflow.
-- A tool executes an external side effect but fails to return its result.
-- An agent repeatedly invokes the same tool or exceeds its execution budget.
-- A sensitive operation requires human approval hours later.
-- Multiple independent steps need bounded concurrent execution.
-- Developers cannot inspect or replay a failed run without repeating side effects.
+AgentRuntime implements these runtime-level guarantees independently of any specific AI application or model provider.
 
-AgentRuntime addresses these runtime-level concerns independently of the specific AI application.
+## Core Capabilities
 
-## Core Design Principles
+- **Validated DAG orchestration** — Strict Pydantic v2 contracts, Kahn's cycle/dependency validator, bounded `asyncio` concurrency (default: `4`), and isolated per-run contexts.
+- **Durable SQLite execution** — `aiosqlite` (`WAL`, `synchronous=FULL`, `foreign_keys=ON`), transactional migrations (`v001`–`v007`), single-executor `DatabaseOwnerLock`, monotonic event store, and checksum-verified checkpoints.
+- **Crash recovery & reliability** — Subprocess crash recovery reusing committed steps/decisions, error taxonomy, exponential backoff + jitter + `Retry-After`, deadlines, cooperative cancellation, run-submission idempotency, and operation ledger reconciliation.
+- **Security & human approvals** — Default-deny versioned `SecurityPolicy`, `PolicyEvaluator`, `FilesystemGuard`, centralized secret redaction, and persistent approvals bound to exact argument/policy fingerprints.
+- **Bounded agents & MCP** — Provider-independent `ModelProvider` contract, offline `MockModelProvider`, optional `GeminiProvider` (live-unverified), durable `AgentLoopRunner` with hard call/iteration budgets, and optional local `stdio` MCP client/server (`[mcp]`).
+- **Observability & replay** — Optional isolated OpenTelemetry tracing (`[otel]`), local JSON export, SQLite-reconciled metrics, redacted structured logs, and strictly read-only side-effect-free `ReplayEngine`.
+- **Developer interfaces** — Shared `ApplicationService` backing the Python `Runtime` SDK, Typer/Rich CLI (`[cli]`), loopback FastAPI REST API (`[api]`) with bearer-token RBAC, and constrained management MCP server.
 
-1. **Recoverability** — Durable SQLite checkpoints and crash-recovery semantics avoid repeating committed work.
-2. **Controlled execution** — Tool dispatch is validated and policy-checked independently of model decisions.
-3. **Orchestration** — Dependency-aware DAG scheduling with bounded concurrency (default: `4`).
-4. **Observability** — Structured, ordered execution events and OpenTelemetry-compatible tracing.
-5. **Reproducibility** — Side-effect-free historical replay separate from live re-runs and crash resumes.
-6. **Accessibility** — Offline-first core running on modest consumer hardware (Windows 11 and Linux, Python 3.11+).
+## Architecture
 
-## Implemented Capabilities (Stages 0–8)
+```text
+SDK / CLI / REST API / MCP Management
+                    ↓
+        Shared Application Service
+                    ↓
+          Durable Execution Engine
+                    ↓
+ Scheduler / State Machine / Agent Loop
+                    ↓
+ Policies / Approvals / Retry / Budgets
+                    ↓
+ Local Tools / Model Providers / MCP
+                    ↓
+ SQLite / Events / Checkpoints / Ledger
+                    ↓
+     Observability / Historical Replay
+```
 
-| Stage | Capability | Highlights |
-|-------|------------|------------|
-| 0 | Foundation & Tooling | Python 3.11+ (`uv`), strict `mypy`, `ruff`, architecture & threat docs |
-| 1 | Typed Contracts & Validation | Immutable strict Pydantic v2 models, pure state machines, Kahn's DAG validator, canonical SHA-256 hashing |
-| 2 | DAG Scheduler & Registries | Trusted `FunctionRegistry`/`ToolRegistry`, isolated `InMemoryRunContext`, bounded async `DAGScheduler`, `ExecutionEngine` |
-| 3 | SQLite Persistence | `aiosqlite` (WAL + `synchronous=FULL` + `foreign_keys=ON`), transactional migrations (`v001`–`v006`), `DatabaseOwnerLock`, event store & checksum-verified checkpoints |
-| 4 | Crash Recovery & Resume | Handler manifests, authoritative state reconstruction, `ReconciliationAdapter`, subprocess crash/resume without repeating committed steps |
-| 5 | Reliability Middleware | Typed error taxonomy, exponential backoff + jitter + `Retry-After`, persistent retry schedules, deadlines, cooperative cancellation, run-submission & operation-ledger idempotency |
-| 6 | Security & Human Approvals | Default-deny versioned `SecurityPolicy`, `PolicyEvaluator`, `FilesystemGuard`, centralized secret redaction, persistent human approvals bound to exact arguments & policy fingerprints |
-| 7 | Model Providers & Agent Loop | Provider-independent `ModelProvider` contract, offline `MockModelProvider`, optional `GeminiProvider` (live-unverified), durable `AgentLoopRunner`, shared `workflow_budgets`, bounded offline JSON Schema validation (`jsonschema`, Draft 2020-12 / Draft-07) |
-| 8 | MCP Integration | Official MCP Python SDK (`mcp==2.4.0`, optional extra `[mcp]`), local `stdio` subprocess lifecycle, paginated discovery, namespaced tool registration (`mcp.<server>.<tool>`), schema drift detection, shared policy/approval/ledger dispatch, and constrained management MCP server |
-| 9 | Observability & Replay | Optional OpenTelemetry tracing (`[otel]`), local JSON export, SQLite-reconciled metrics, redacted structured logging, read-only side-effect-free `ReplayEngine` |
-| 10 | SDK, CLI & Local REST API | Shared `ApplicationService`, async `Runtime` SDK, Typer/Rich `agentruntime` CLI (`[cli]`), loopback FastAPI REST API (`[api]`) with bearer-token RBAC |
-| 11 | Reference Workflows | Three offline end-to-end reference apps: `examples/repository_reviewer/`, `examples/data_quality_agent/`, `examples/support_triage/` (`REF-001`–`REF-015`) |
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/EXECUTION_SEMANTICS.md](docs/EXECUTION_SEMANTICS.md) for component boundaries, trust boundaries, transaction rules, and recovery semantics.
 
-**Not yet implemented (Stages 12–13):** Broader fault-injection benchmarks, final installable release packaging, and optional visual dashboard (Stage 14).
+## Quickstart
 
-## Environment & Hardware Constraints
-
-- **OS:** Windows 11 and Linux
-- **Python:** `>=3.11` (verified locally on Python 3.11.9)
-- **Hardware target:** CPU-only laptop (tested on AMD Ryzen 5 5625U, 8 GB RAM, ~0.8–1.3 GB free during normal usage)
-- **External services:** None required for core runtime or automated tests
-
-## Quickstart (Development Setup)
+### Install from source (development)
 
 ```powershell
-# Sync environment from lockfile (add --extra mcp for MCP client/server support)
+git clone https://github.com/rk0802p/AgentRuntime.git
+cd AgentRuntime
+
+# Core runtime (Python >=3.11, offline-capable)
 uv sync --locked
 
-# Run offline tests (370 tests)
-uv run pytest -q
+# Or include all optional extras (cli, api, mcp, otel)
+uv sync --locked --all-extras
+```
 
-# Lint, format check, and strict type check
+### Install from built wheel
+
+```powershell
+pip install agentruntime-0.1.0-py3-none-any.whl
+# Optional extras: [cli], [api], [mcp], [otel], [all]
+pip install "agentruntime-0.1.0-py3-none-any.whl[all]"
+```
+
+### Minimal Python SDK example (default-deny safe)
+
+```python
+import asyncio
+from agentruntime import Runtime, Workflow
+from agentruntime.models.tool import SideEffectCategory
+from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
+
+
+async def main() -> None:
+    policy = SecurityPolicy(
+        policy_id="quickstart",
+        version="1.0.0",
+        rules=(
+            PolicyRule(
+                id="allow-double", effect=PolicyDecision.ALLOW, handler_names=("math.double",)
+            ),
+            PolicyRule(
+                id="approve-apply",
+                effect=PolicyDecision.REQUIRE_APPROVAL,
+                handler_names=("action.apply",),
+            ),
+        ),
+    )
+
+    workflow = Workflow.from_dict(
+        {
+            "name": "quickstart_wf",
+            "version": "1.0.0",
+            "steps": [
+                {
+                    "id": "double",
+                    "type": "function",
+                    "function": "math.double",
+                    "inputs": {"x": 21},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "apply",
+                    "type": "function",
+                    "function": "action.apply",
+                    "depends_on": [{"step_id": "double", "required_output": "doubled"}],
+                    "input_refs": {"value": {"step_id": "double", "output_key": "doubled"}},
+                    "outputs": ["applied"],
+                },
+            ],
+        }
+    )
+
+    async with Runtime(
+        database=".agentruntime/runtime.db", max_concurrency=2, security_policy=policy
+    ) as rt:
+        rt.register_function("math.double", lambda inp: {"doubled": int(inp["x"]) * 2})
+        rt.register_function(
+            "action.apply",
+            lambda inp: {"applied": inp["value"]},
+            side_effect=SideEffectCategory.NON_IDEMPOTENT,
+        )
+
+        paused = await rt.run(workflow, idempotency_key="quickstart-001")
+        print(paused.status)  # RunStatus.WAITING_APPROVAL
+
+        pending = await rt.list_pending_approvals(run_id=paused.id)
+        await rt.approve(
+            pending[0].request.approval_id, decided_by="local-operator", note="Approved"
+        )
+
+        done = await rt.resume(paused.id)
+        print(done.status, done.outputs)  # RunStatus.SUCCEEDED
+
+        replay = await rt.replay(done.id)
+        print(replay.verification_status.value)  # verified
+
+
+asyncio.run(main())
+```
+
+### Run the release smoke test
+
+```powershell
+uv run python scripts/release_smoke_test.py
+```
+
+## Reference Workflows (Source Checkout)
+
+All three end-to-end reference workflows run completely offline with deterministic mock providers, least-privilege policies, and independent fixture stores:
+
+| Example | Demonstrates | Command |
+|---------|--------------|---------|
+| [Repository Reviewer](examples/repository_reviewer/README.md) | Restricted FS inspection, bounded agent, structured findings, persistent approval | `uv run python -m examples.repository_reviewer.demo` |
+| [Data Quality Agent](examples/data_quality_agent/README.md) | Parallel DAG branches, deterministic stats + golden outputs, structured grounding check | `uv run python -m examples.data_quality_agent.demo` |
+| [Customer Support Triage](examples/support_triage/README.md) | Policy lookup, ticket triage, persistent approval, cooperative outbox idempotency | `uv run python -m examples.support_triage.demo` |
+
+Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resume), `examples/reliability_demos.py`, `examples/security_demos.py`, `examples/agent_demos.py`, `examples/mcp_demos.py`, `examples/observability_demos.py`, and `examples/interfaces_demos.py`.
+
+*Note: Examples live in the source repository and are not bundled inside the wheel.*
+
+## Public Capability Matrix
+
+| Capability | Status | Notes |
+|------------|--------|-------|
+| Deterministic workflow execution | Implemented & verified offline | Strict Pydantic v2 contracts, JSON canonical format |
+| DAG scheduling (bounded `asyncio`) | Implemented & verified offline | Kahn's validator, Hypothesis property-tested |
+| Persistent checkpoints & event store | Implemented & verified offline | SQLite `WAL` + `synchronous=FULL` + checksums |
+| Crash recovery & resume | Implemented & verified offline | Verified via repeated `os._exit()` subprocess tests |
+| Retry policies & deadlines | Implemented & verified offline | Backoff + jitter + `Retry-After`; `AGENT` steps fail closed on transient error |
+| Idempotency (submission & ledger) | Implemented & verified offline | Cooperative external keys only; not universal exactly-once |
+| Human approvals & policy engine | Implemented & verified offline | Default-deny, exact argument/policy fingerprint binding |
+| Bounded agent execution & budgets | Implemented & verified offline | Hard call/iteration/loop limits; unknown token usage preserved |
+| Deterministic `MockModelProvider` | Implemented & verified offline | Iteration-indexed fixtures for reproducible tests |
+| `GeminiProvider` | Implemented, live-unverified | Unit-tested offline against synthetic payloads; requires `GEMINI_API_KEY` |
+| MCP `stdio` client & discovery | Optional feature (`[mcp]`), verified offline | `mcp==2.4.0`, local subprocess fixture; no remote HTTP/OAuth |
+| Management MCP server | Optional feature (`[mcp]`), verified offline | Read-only + approved start only; never exposes approve/reject |
+| OpenTelemetry tracing & local export | Optional feature (`[otel]`), verified offline | Isolated provider, `local_json` / `console` (stderr) / `in_memory` |
+| Side-effect-free historical replay | Implemented & verified offline | Zero provider/tool/MCP dependencies; read-only SQLite |
+| Python SDK (`Runtime`, `Workflow`) | Implemented & verified offline | Core package, zero optional dependencies required |
+| CLI (`agentruntime`) | Optional feature (`[cli]`), verified offline | Typer + Rich; clean `--json` stdout & exit codes |
+| Local REST API (`FastAPI`) | Optional feature (`[api]`), verified offline | Loopback `127.0.0.1` only; bearer-token RBAC (`202` requires explicit resume) |
+| Windows 11 verification | Verified | Python 3.11.9, CPU-only laptop |
+| Linux CI verification | Configured, remote execution not yet verified | `.github/workflows/ci.yml` covers `ubuntu-latest` + `windows-latest` |
+| Distributed execution / dashboard | Out of scope | Single executor per SQLite DB in `v0.1.0` |
+
+## Verified Results & Benchmarks
+
+### Test Suite & Coverage
+
+- **Offline test suite:** `423 passed` (unit, Hypothesis property-based, integration, `os._exit()` crash recovery, security audit, MCP, observability/replay, SDK/CLI/API, and `REF-001`–`REF-015` reference workflows)
+- **Combined statement + branch coverage:** `80%` (`8,005` statements, `2,008` branches; `state_machine.py` `100%`, `workflow.py` `98%`, `context.py` `96%`, `api/auth.py` `96%`, `redaction.py` `95%`, `recovery.py` `92%`, `policies.py` `92%`)
+- **Coverage gaps:** `cli/main.py` and `cli/formatting.py` report `0%` in-process (tested via subprocesses); `providers/gemini.py` is `47%` offline (live API opt-in).
+
+### Reproducible Benchmark Highlights (Stage 12)
+
+Measured on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, `7,520.2 MB` RAM (`766.2 MB` available), SQLite `WAL + synchronous=FULL + foreign_keys=ON`, source commit `ee11a28` (`dirty: True`, raw artifacts under [`benchmarks/results/`](benchmarks/results/summaries/benchmark_summary.md)):
+
+| Scenario | n | Median (ms) | p95 (ms) |
+|----------|---|-------------|----------|
+| `inmemory_1_step` | 30 | `0.757` | `0.898` |
+| `inmemory_5_step_linear` | 30 | `2.778` | `3.528` |
+| `inmemory_20_step_linear` | 30 | `11.168` | `12.396` |
+| `inmemory_20_step_parallel_c4` | 30 | `8.418` | `10.441` |
+| `inmemory_100_step_linear` | 30 | `69.628` | `86.450` |
+| `sqlite_5_step_telemetry_disabled` | 10 | `309.074` | n/a |
+| `sqlite_5_step_telemetry_local_json` | 10 | `333.548` | n/a |
+| `replay_5_step_full` | 20 | `27.881` | `45.366` |
+| `cli_cold_inspect_subprocess` | 3 | `950.950` | n/a |
+
+- **Main-process RSS (Stage 12 runner):** `47.28 MB` → `54.58 MB` peak; peak traced Python allocations: `612.6 KB`.
+- **Separate Stage 8 MCP benchmark** (`n=10`, `mcp==2.4.0` local `stdio` fixture): warm `echo` invocation median `3.29 ms` (startup + handshake `1,538.14 ms`, combined parent+child RSS `157.24 MB`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Claim-to-Evidence Table
+
+| Claim | Verification Evidence | Qualification |
+|-------|-----------------------|---------------|
+| Completed steps retained after crash | `test_stage12_repeated_crash_recovery_5_reps` (`os._exit(91)` × 5, `s1` never re-executed, `PRAGMA integrity_check == 'ok'`) | Verified on controlled subprocess matrix |
+| Cooperative idempotency deduplicates retries | `test_stage12_cooperative_idempotency_after_crash_single_effect` (`os._exit(93)`, `1` effect in JSONL outbox) | Cooperative keys only; not universal exactly-once |
+| Unauthorized tool requests blocked | `test_stage12_policy_explicit_deny_precedence` (`calls == 0`) | Runtime dispatch boundary; not an OS sandbox |
+| Approval survives hard process kill | `test_stage12_real_subprocess_kill_during_approval_wait` (`os._exit(92)` while `WAITING_APPROVAL`) | Single-winner concurrent decision enforced |
+| Replay has zero live side effects | `test_stage12_future_schema_rejected_and_replay_tripwire` (tripwires untouched, DB SHA-256 unchanged) | Cannot prove future LLM determinism |
+| Hard agent budgets survive restarts | `test_property_agent_hard_budgets_never_exceeded` + Stage 7 tests | Call/iteration caps; unknown token cost not zeroed |
+| API RBAC enforced over HTTP | `test_stage12_api_rbac_forged_actor_and_query_token_rejected` (`401`/`403`/`413`) | Loopback `127.0.0.1` local API only |
+
+## Testing & Verification Commands
+
+```powershell
+uv run pytest -q -m "not live"
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src/agentruntime
+uv run python benchmarks/runner.py
+uv build
 ```
 
-### Reference Demonstrations
+## Security & Known Limitations
 
-All reference demos run offline without paid API keys:
+- **Single executor process per SQLite database** (`DatabaseOwnerLock`); read-only inspection uses `read_only=True`.
+- **Not an OS sandbox:** Trusted Python handlers and local MCP subprocesses run with the host user's privileges.
+- **No universal exactly-once external execution:** Non-cooperative interrupted writes enter `UNKNOWN_OUTCOME`.
+- **Unencrypted SQLite at rest:** Secret redaction covers logs, traces, summaries, and error envelopes — not raw DB rows.
+- **Local loopback API only:** Static bearer tokens, no TLS, `202 Accepted` requires explicit `resume` (or `execute_now: true`).
+- **Live Gemini provider unverified** offline; **Linux CI** is configured in `.github/workflows/ci.yml` but not yet run remotely.
 
-```powershell
-uv run python examples/deterministic_data_pipeline.py
-uv run python examples/reliability_demos.py
-uv run python examples/security_demos.py
-uv run python examples/agent_demos.py
-uv run python examples/mcp_demos.py
-```
+Full details: [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
-## Scope & Explicit Non-Goals
+## Documentation
 
-AgentRuntime is an educational, realistically engineered local runtime inspired by concepts from Temporal, LangGraph, MCP, and OpenTelemetry. It is **not** a distributed cluster scheduler, an OS-level code sandbox, a replacement for LangGraph, or a guarantee of universal exactly-once execution across arbitrary third-party APIs.
-
-See:
-- [Architecture](docs/ARCHITECTURE.md)
-- [Execution Semantics](docs/EXECUTION_SEMANTICS.md)
-- [MCP Integration Guide](docs/MCP_INTEGRATION.md)
-- [Threat Model](docs/THREAT_MODEL.md)
-- [Limitations](docs/LIMITATIONS.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Requirements Traceability](docs/REQUIREMENTS.md)
-- [Progress](docs/PROGRESS.md)
-- [Architecture Decisions](docs/decisions/0001-initial-architecture-decisions.md)
+- [Architecture](docs/ARCHITECTURE.md) | [Execution Semantics](docs/EXECUTION_SEMANTICS.md) | [Requirements Matrix](docs/REQUIREMENTS.md)
+- [SDK Guide](docs/SDK.md) | [CLI Guide](docs/CLI.md) | [API Guide](docs/API.md) | [MCP Integration](docs/MCP_INTEGRATION.md)
+- [Observability](docs/OBSERVABILITY.md) | [Replay](docs/REPLAY.md) | [Testing](docs/TESTING.md) | [Benchmarks](docs/BENCHMARKS.md)
+- [Verification Audit](docs/VERIFICATION_AUDIT.md) | [Security Audit](docs/SECURITY_AUDIT.md) | [Threat Model](docs/THREAT_MODEL.md) | [Limitations](docs/LIMITATIONS.md)
+- [Release Notes v0.1.0](docs/RELEASE_NOTES_v0.1.0.md) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md) | [Security Policy](SECURITY.md)
 
 ## License
 

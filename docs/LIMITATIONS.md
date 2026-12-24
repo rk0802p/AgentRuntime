@@ -54,3 +54,10 @@ This document records deliberate boundaries and known limitations honestly.
 - **Explicit execution trigger for `202 Accepted`:** Durable async submissions persist a `PENDING` run without launching an unbounded in-memory background worker queue; callers must invoke `POST /api/v1/runs/{run_id}/resume` or pass `execute_now: true`.
 - **Single active execution per writable owner:** `ExecutionEngine` allows one active workflow run at a time (`ENGINE_BUSY`) behind `DatabaseOwnerLock`. Read-only CLI/SDK inspection uses `SQLiteDatabase(..., read_only=True)` without acquiring the lock.
 - **JSON-only workflow definitions:** YAML loading is intentionally rejected (`UNSUPPORTED_WORKFLOW_FORMAT`) in v1 to avoid parser ambiguity and object-construction risks.
+
+## Stage 13 — Release & Packaging Limitations (`v0.1.0`)
+
+- **Alpha public API stability:** `v0.1.0` signals substantial offline-verified functionality while acknowledging that public SDK/API contracts may still evolve before `1.0.0`.
+- **Examples live in source checkout only:** The wheel packages `src/agentruntime/` (including migrations and `py.typed`), not `examples/`.
+- **Remote Linux CI unverified:** `.github/workflows/ci.yml` defines both `ubuntu-latest` and `windows-latest` jobs, but remote execution has not yet been authorized/run.
+- **Unpublished local release artifacts:** Wheel and source distribution are built and verified locally; PyPI publication, GitHub release, and Git tags require explicit user authorization.

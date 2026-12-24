@@ -25,8 +25,8 @@
 - [x] **Stage 9** — Event inspection, observability, and execution replay
 - [x] **Stage 10** — Python SDK, CLI, and local REST API
 - [x] **Stage 11** — Realistic reference workflows
-- [ ] **Stage 12** — Reliability testing, fault injection, and performance benchmarks
-- [ ] **Stage 13** — Documentation, packaging, and release
+- [x] **Stage 12** — Reliability testing, fault injection, and performance benchmarks
+- [x] **Stage 13** — Documentation, packaging, and release
 - [ ] **Stage 14** — Optional visual dashboard and framework integrations
 
 ## Out of Scope for v1

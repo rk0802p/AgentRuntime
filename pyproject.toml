@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentruntime"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Local-first durable execution engine for AI agents and agentic workflows."
 readme = "README.md"
 license = { text = "MIT" }
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["ai-agents", "workflow-engine", "durable-execution", "sqlite", "asyncio", "mcp"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
@@ -70,6 +70,11 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentruntime"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "benchmarks/results/**",
+]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

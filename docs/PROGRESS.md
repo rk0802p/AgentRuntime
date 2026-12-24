@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 12 — Comprehensive reliability validation, fault injection, security audit and reproducible benchmarks
-- Overall progress: 13 / 14 mandatory stages verified (Stages 0–12)
+- Current stage: Stage 13 — Final documentation, packaging, release readiness and portfolio presentation (`v0.1.0`)
+- Overall progress: 14 / 14 mandatory stages verified (Stages 0–13)
 - Current branch: `main`
-- Last verified commit: `ee11a28` (Stage 11)
+- Last verified commit: `521b95f` (Stage 12)
 - Last verification date: 2026-12-24
 
 ## Completed stages
@@ -24,7 +24,8 @@
 | 9 | PASS | `784fb0c` | `pytest` (381 passed; 8 observability/replay), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/observability_demos.py` A–E verified |
 | 10 | PASS | `fe92129` | `pytest` (387 passed; +4 closure tests), isolated core/cli/api wheel installs, real loopback HTTP subprocess, `ruff`, `mypy --strict` |
 | 11 | PASS | `ee11a28` | `pytest` (402 passed; +11 Stage 11 `REF-001`–`REF-015` tests), all 3 reference demos, `ruff`, `mypy --strict` |
-| 12 | PASS | Pending | `pytest` (423 passed; +10 Hypothesis, +7 fault/stress/crash, +4 security audit), `80%` combined stmt+branch coverage, `benchmarks/runner.py`, `.github/workflows/ci.yml`, `ProviderError` retry fix, `ruff`, `mypy --strict` |
+| 12 | PASS | `521b95f` | `pytest` (423 passed; +10 Hypothesis, +7 fault/stress/crash, +4 security audit), `80%` combined stmt+branch coverage, `benchmarks/runner.py`, `.github/workflows/ci.yml`, `ProviderError` retry fix, `ruff`, `mypy --strict` |
+| 13 | PASS | `HEAD` | Version `0.1.0`, `uv build` wheel (`212,200` B) & sdist (`443,399` B, `benchmarks/results/**` excluded), isolated core/`[all]`/sdist install smoke tests (`scripts/release_smoke_test.py`), `pytest` (`423 passed`), `ruff`, `mypy --strict`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/RELEASE_NOTES_v0.1.0.md` |
 
 ## Current implementation
 
@@ -119,5 +120,6 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
 
 ## Next actions
 
-- Next required feature: Stage 12 — Reliability testing, fault injection, and performance benchmarks.
-- Dependencies: Stage 11 complete and awaiting review.
+- All 14 mandatory stages (0–13) are complete locally at `v0.1.0` on branch `main`.
+- Awaiting explicit user permission before any `git push`, Git tag, PyPI upload, or GitHub release.
+- Stage 14 (optional visual dashboard) is out of scope unless explicitly requested.
