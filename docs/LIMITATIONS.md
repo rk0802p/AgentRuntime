@@ -61,3 +61,12 @@ This document records deliberate boundaries and known limitations honestly.
 - **Examples live in source checkout only:** The wheel packages `src/agentruntime/` (including migrations and `py.typed`), not `examples/`.
 - **Remote Linux CI unverified:** `.github/workflows/ci.yml` defines both `ubuntu-latest` and `windows-latest` jobs, but remote execution has not yet been authorized/run.
 - **Unpublished local release artifacts:** Wheel and source distribution are built and verified locally; PyPI publication, GitHub release, and Git tags require explicit user authorization.
+
+## Stage 14A — AgentRuntime Studio (Optional Dashboard Foundation) Limitations
+
+- **Read-only scope only:** Stage 14A implements Overview, Workflows, Runs, and Diagnostics (`GET` requests only). Interactive DAG/trace inspection (**14B**) and approvals/run controls/replay (**14C**) are deferred.
+- **No identity endpoint:** The REST API does not expose `GET /api/v1/auth/me`, so Studio cannot display an authoritative user role or actor ID.
+- **No global total count on workflow/run lists:** `GET /api/v1/workflows` and `GET /api/v1/runs` return plain arrays; Overview displays authoritative counts from `GET /api/v1/metrics`, while list pagination tracks `offset`/`limit`.
+- **Client-side workflow filtering:** Workflow search filters only the currently loaded page.
+- **No HTTP database integrity endpoint:** `PRAGMA integrity_check` remains CLI-only (`agentruntime db check`).
+- **Memory-only authentication:** Refreshing the browser clears the bearer token intentionally to avoid persistent browser storage.

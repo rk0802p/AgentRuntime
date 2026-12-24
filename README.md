@@ -255,6 +255,7 @@ Full details: [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/THREAT_MODEL.
 
 ## Documentation
 
+- [Studio Dashboard (Stage 14A)](studio/README.md) | [Studio Architecture](docs/STUDIO_ARCHITECTURE.md) | [Studio API Mapping](docs/STUDIO_API_MAPPING.md) | [Studio Security](docs/STUDIO_SECURITY.md)
 - [Architecture](docs/ARCHITECTURE.md) | [Execution Semantics](docs/EXECUTION_SEMANTICS.md) | [Requirements Matrix](docs/REQUIREMENTS.md)
 - [SDK Guide](docs/SDK.md) | [CLI Guide](docs/CLI.md) | [API Guide](docs/API.md) | [MCP Integration](docs/MCP_INTEGRATION.md)
 - [Observability](docs/OBSERVABILITY.md) | [Replay](docs/REPLAY.md) | [Testing](docs/TESTING.md) | [Benchmarks](docs/BENCHMARKS.md)
