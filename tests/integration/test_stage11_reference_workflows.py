@@ -416,19 +416,22 @@ async def test_ref_009_and_010_provider_failure_and_budget_exhaustion(tmp_path: 
             ),
         ),
     )
-    flaky = MockModelProvider(
-        [
-            ProviderError(
+    attempts = 0
+
+    def flaky_step(req: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ProviderError(
                 "transient 503",
                 code="TRANSIENT_PROVIDER_ERROR",
                 category=ErrorCategory.TEMPORARY_SERVICE,
                 retryable=True,
                 provider_name="flaky",
-            ),
-            mock_final_response(structured_output={"ok": True}),
-        ],
-        name="flaky",
-    )
+            )
+        return mock_final_response(structured_output={"ok": True})
+
+    flaky = MockModelProvider([flaky_step], name="flaky")
     async with Runtime(
         database=tmp_path / "ref009.db",
         security_policy=SecurityPolicy(
@@ -437,9 +440,58 @@ async def test_ref_009_and_010_provider_failure_and_budget_exhaustion(tmp_path: 
     ) as rt:
         rt.service.providers.register("flaky", flaky, default_model="m1")
         res = await rt.run(wf_retry)
-        # Transient provider error fails cleanly or succeeds on retry depending on agent loop policy
-        assert res.status in {RunStatus.SUCCEEDED, RunStatus.FAILED}
-        assert flaky.call_count >= 1
+        # AGENT steps are classified NON_IDEMPOTENT at the step boundary, so the
+        # scheduler fails closed instead of blindly retrying the entire agent loop.
+        assert res.status is RunStatus.FAILED
+        assert res.errors[0].code == "TRANSIENT_PROVIDER_ERROR"
+        assert flaky.call_count == 1
+
+    # REF-009b: READ_ONLY / IDEMPOTENT tool step with transient failure retries and succeeds.
+    tool_attempts = 0
+
+    def flaky_policy_lookup(inp: dict[str, Any]) -> dict[str, Any]:
+        nonlocal tool_attempts
+        tool_attempts += 1
+        if tool_attempts == 1:
+            raise ProviderError(
+                "transient 503",
+                code="TRANSIENT_PROVIDER_ERROR",
+                category=ErrorCategory.TEMPORARY_SERVICE,
+                retryable=True,
+                provider_name="policy_svc",
+            )
+        return {"policy": "refunds_ok"}
+
+    retry_tools = ToolRegistry()
+    retry_tools.register(
+        "policy.flaky_lookup", flaky_policy_lookup, side_effect=SideEffectCategory.READ_ONLY
+    )
+    wf_tool_retry = WorkflowDefinition(
+        name="triage_tool_retry",
+        version="1.0.0",
+        steps=(
+            StepDefinition(
+                id="lookup",
+                type=StepType.TOOL,
+                tool="policy.flaky_lookup",
+                retry_policy=RetryPolicy(
+                    max_attempts=2, initial_delay_seconds=0.0, max_delay_seconds=0.0
+                ),
+            ),
+        ),
+    )
+    async with Runtime(
+        database=tmp_path / "ref009b.db",
+        security_policy=SecurityPolicy(
+            policy_id="p", version="1.0.0", rules=(PolicyRule(id="a", effect=PolicyDecision.ALLOW),)
+        ),
+        tool_registry=retry_tools,
+    ) as rt:
+        res_ok = await rt.run(wf_tool_retry)
+        assert res_ok.status is RunStatus.SUCCEEDED, res_ok.errors
+        assert tool_attempts == 2
+        assert res_ok.raw.attempts[0].attempt_number == 1
+        assert res_ok.raw.attempts[1].attempt_number == 2
 
     # REF-010: exhausted model call budget fails deterministically
     from agentruntime.providers.mock import mock_tool_calls_response

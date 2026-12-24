@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install locked dependencies (all extras + dev)
+        run: uv sync --locked --all-extras
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Strict mypy
+        run: uv run mypy src/agentruntime
+
+      - name: Offline test suite (unit, property, integration, recovery, security, mcp, observability, interfaces, reference workflows)
+        run: uv run pytest -q -m "not live"
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Verify minimal core wheel installation
+        shell: bash
+        run: |
+          python -m venv /tmp/core-venv
+          /tmp/core-venv/bin/pip install dist/agentruntime-*.whl
+          /tmp/core-venv/bin/python -c "import agentruntime; print('CORE_OK', agentruntime.__version__)"
+        if: runner.os == 'Linux'
+
+      - name: Verify minimal core wheel installation (Windows)
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP\core-venv"
+          & "$env:RUNNER_TEMP\core-venv\Scripts\pip.exe" install (Get-ChildItem dist\agentruntime-*.whl | Select-Object -First 1).FullName
+          & "$env:RUNNER_TEMP\core-venv\Scripts\python.exe" -c "import agentruntime; print('CORE_OK', agentruntime.__version__)"
+        if: runner.os == 'Windows'

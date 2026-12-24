@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from agentruntime.exceptions import AgentRuntimeError
 from agentruntime.models.model import ModelRequest, ModelResponse
-from agentruntime.reliability.errors import ErrorCategory
+from agentruntime.reliability.errors import CategorizedError, ErrorCategory
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,7 +18,7 @@ class ProviderCapabilities:
     supports_streaming: bool = False
 
 
-class ProviderError(AgentRuntimeError):
+class ProviderError(CategorizedError):
     """Normalized failure raised by a model provider adapter."""
 
     def __init__(
@@ -36,8 +35,13 @@ class ProviderError(AgentRuntimeError):
         merged_details: dict[str, Any] = dict(details) if details is not None else {}
         if provider_name is not None:
             merged_details.setdefault("provider", provider_name)
-        super().__init__(message, code=code, details=merged_details)
-        self.category = category
+        super().__init__(
+            message,
+            category=category,
+            code=code,
+            retry_after=retry_after_seconds,
+            details=merged_details,
+        )
         self.retryable = retryable
         self.retry_after_seconds = retry_after_seconds
         self.provider_name = provider_name

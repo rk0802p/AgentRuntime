@@ -20,6 +20,6 @@ A requirement is marked complete only when both implementation evidence and auto
 | R14 | Side-effect-free replay | 9 | `src/agentruntime/replay/` | `tests/integration/test_observability_and_replay.py`, `examples/observability_demos.py` | PASS |
 | R15 | Developer interfaces (SDK/CLI/API) | 10 | `src/agentruntime/application/`, `src/agentruntime/sdk/`, `src/agentruntime/cli/`, `src/agentruntime/api/`, `src/agentruntime/mcp/server.py` | `tests/integration/test_stage10_interfaces.py`, `examples/interfaces_demos.py` | PASS |
 | R16 | Reference workflows | 11 | `examples/repository_reviewer/`, `examples/data_quality_agent/`, `examples/support_triage/` | `tests/integration/test_stage11_reference_workflows.py`, `examples/*/demo.py` | PASS |
-| R17 | Fault injection | 12 | Pending | Pending | NOT STARTED |
-| R18 | Reproducible benchmarks | 12 | Pending | Pending | NOT STARTED |
+| R17 | Fault injection | 12 | `tests/recovery/test_stage12_fault_injection.py`, `tests/unit/test_property_based.py`, `tests/security/test_stage12_security_audit.py` | 423 passed (incl. 10 Hypothesis, 7 fault/stress/crash, 4 security audit), `os._exit()` crash recovery (`n=5`), lock kill probe (`n=10`), `PRAGMA integrity_check` | PASS |
+| R18 | Reproducible benchmarks | 12 | `benchmarks/runner.py`, `benchmarks/results/`, `docs/BENCHMARKS.md`, `.github/workflows/ci.yml` | `uv run python benchmarks/runner.py` (9 scenarios, raw JSON/CSV/env + summary markdown, `psutil` + `tracemalloc`) | PASS |
 | R19 | Installable release | 13 | Pending | Pending | NOT STARTED |

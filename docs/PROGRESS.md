@@ -2,11 +2,11 @@
 
 ## Current status
 
-- Current stage: Stage 11 — Realistic reference workflows and end-to-end product demonstrations
-- Overall progress: 12 / 14 mandatory stages verified (Stages 0–11)
+- Current stage: Stage 12 — Comprehensive reliability validation, fault injection, security audit and reproducible benchmarks
+- Overall progress: 13 / 14 mandatory stages verified (Stages 0–12)
 - Current branch: `main`
-- Last verified commit: `fe92129` (Stage 10)
-- Last verification date: 2026-12-23
+- Last verified commit: `ee11a28` (Stage 11)
+- Last verification date: 2026-12-24
 
 ## Completed stages
 
@@ -23,7 +23,8 @@
 | 8 | PASS | `acb0e2c` (+ closure `9150e0d`) | `pytest` (370 passed; 15 MCP), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/mcp_demos.py` A–E verified |
 | 9 | PASS | `784fb0c` | `pytest` (381 passed; 8 observability/replay), `ruff check`, `ruff format --check`, `mypy --strict`, `examples/observability_demos.py` A–E verified |
 | 10 | PASS | `fe92129` | `pytest` (387 passed; +4 closure tests), isolated core/cli/api wheel installs, real loopback HTTP subprocess, `ruff`, `mypy --strict` |
-| 11 | PASS | Pending | `pytest` (full suite + 11 Stage 11 `REF-001`–`REF-015` tests), all 3 reference demos, `ruff`, `mypy --strict` |
+| 11 | PASS | `ee11a28` | `pytest` (402 passed; +11 Stage 11 `REF-001`–`REF-015` tests), all 3 reference demos, `ruff`, `mypy --strict` |
+| 12 | PASS | Pending | `pytest` (423 passed; +10 Hypothesis, +7 fault/stress/crash, +4 security audit), `80%` combined stmt+branch coverage, `benchmarks/runner.py`, `.github/workflows/ci.yml`, `ProviderError` retry fix, `ruff`, `mypy --strict` |
 
 ## Current implementation
 

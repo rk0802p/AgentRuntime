@@ -123,11 +123,15 @@ def classify_exception(
 
     if isinstance(target, CategorizedError):
         cat = target.category
+        explicit_retryable = getattr(target, "retryable", None)
+        retryable_hint = cat in DEFAULT_RETRYABLE_CATEGORIES
+        if isinstance(explicit_retryable, bool):
+            retryable_hint = explicit_retryable and retryable_hint
         return ClassifiedError(
             code=code_override or target.code,
             category=cat,
             message=target.message,
-            retryable_hint=cat in DEFAULT_RETRYABLE_CATEGORIES,
+            retryable_hint=retryable_hint,
             outcome_unknown=target.outcome_unknown
             or (
                 cat is ErrorCategory.UNKNOWN_OUTCOME
