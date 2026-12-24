@@ -144,6 +144,7 @@ class AttemptSummaryResponse(BaseModel):
 class RunDetailResponse(BaseModel):
     run_id: str
     status: str
+    workflow_version_id: str
     workflow_name: str
     workflow_version: str
     workflow_hash: str

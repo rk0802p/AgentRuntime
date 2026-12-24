@@ -29,7 +29,7 @@ export function CodeId({ value, shorten = true, head, tail, label = "identifier"
 
   return (
     <span className="inline-flex items-center gap-1" title={value}>
-      <code className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-primary)]">
+      <code className="whitespace-nowrap rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-primary)]">
         {display}
       </code>
       <button

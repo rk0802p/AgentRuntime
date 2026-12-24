@@ -113,3 +113,124 @@ export function formatPercent(ratio: number | null | undefined): string {
   }
   return `${(ratio * 100).toFixed(1)}%`;
 }
+
+// ---------------------------------------------------------------------------
+// Stage 14B — Step statuses, event categories, trace & attempt helpers
+// ---------------------------------------------------------------------------
+
+const STEP_STATUS_MAP: Record<string, StatusMeta> = {
+  pending: { label: "Pending", tone: "neutral", isActive: false, isUnknown: false },
+  ready: { label: "Ready", tone: "info", isActive: true, isUnknown: false },
+  running: { label: "Running", tone: "info", isActive: true, isUnknown: false },
+  waiting_retry: { label: "Waiting Retry", tone: "warning", isActive: true, isUnknown: false },
+  waiting_approval: {
+    label: "Waiting Approval",
+    tone: "warning",
+    isActive: true,
+    isUnknown: false,
+  },
+  unknown_outcome: {
+    label: "Unknown Outcome",
+    tone: "reconcile",
+    isActive: true,
+    isUnknown: false,
+  },
+  succeeded: { label: "Succeeded", tone: "success", isActive: false, isUnknown: false },
+  failed: { label: "Failed", tone: "danger", isActive: false, isUnknown: false },
+  skipped: { label: "Skipped", tone: "neutral", isActive: false, isUnknown: false },
+  cancelled: { label: "Cancelled", tone: "neutral", isActive: false, isUnknown: false },
+};
+
+/**
+ * Map a backend StepStatus string to UI metadata.
+ * Unknown future statuses never crash and never render as success.
+ */
+export function getStepStatusMeta(status: string): StatusMeta {
+  const known = STEP_STATUS_MAP[status];
+  if (known) {
+    return known;
+  }
+  return {
+    label: status ? `Unknown (${status})` : "Unknown",
+    tone: "neutral",
+    isActive: false,
+    isUnknown: true,
+  };
+}
+
+export type EventCategory =
+  | "run"
+  | "step"
+  | "model"
+  | "agent"
+  | "budget"
+  | "tool"
+  | "policy"
+  | "approval"
+  | "retry"
+  | "recovery"
+  | "reconciliation"
+  | "checkpoint"
+  | "other";
+
+export const EVENT_CATEGORY_LABELS: Record<EventCategory, string> = {
+  run: "Run lifecycle",
+  step: "Step lifecycle",
+  model: "Model operations",
+  agent: "Agent loop",
+  budget: "Budget",
+  tool: "Tool operations",
+  policy: "Policy evaluation",
+  approval: "Approvals",
+  retry: "Retry & timeout",
+  recovery: "Recovery",
+  reconciliation: "Reconciliation",
+  checkpoint: "Checkpoint",
+  other: "Other",
+};
+
+export function getEventCategory(eventType: string): EventCategory {
+  if (eventType.startsWith("run.")) return "run";
+  if (eventType.startsWith("step.")) return "step";
+  if (eventType.startsWith("model.")) return "model";
+  if (eventType.startsWith("agent.")) return "agent";
+  if (eventType.startsWith("budget.")) return "budget";
+  if (eventType.startsWith("tool.")) return "tool";
+  if (eventType.startsWith("policy.")) return "policy";
+  if (eventType.startsWith("approval.")) return "approval";
+  if (
+    eventType.startsWith("retry.") ||
+    eventType === "attempt.timeout" ||
+    eventType === "deadline.exceeded"
+  ) {
+    return "retry";
+  }
+  if (eventType.startsWith("recovery.")) {
+    if (eventType === "recovery.reconciliation_completed") return "reconciliation";
+    return "recovery";
+  }
+  if (eventType.startsWith("reconciliation.") || eventType === "idempotency.conflict") {
+    return "reconciliation";
+  }
+  if (eventType.startsWith("checkpoint.")) return "checkpoint";
+  return "other";
+}
+
+export function formatDurationMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) {
+    return "—";
+  }
+  if (ms < 1) {
+    return `${(ms * 1000).toFixed(0)} µs`;
+  }
+  if (ms < 1000) {
+    return `${ms.toFixed(ms < 10 ? 2 : 1)} ms`;
+  }
+  const s = ms / 1000;
+  if (s < 60) {
+    return `${s.toFixed(s < 10 ? 2 : 1)} s`;
+  }
+  const mins = Math.floor(s / 60);
+  const rem = Math.floor(s % 60);
+  return `${mins}m ${rem}s`;
+}

@@ -1,4 +1,4 @@
-"""Temporary local API server for Stage 14A Studio cross-stack E2E verification.
+"""Temporary local API server for Stage 14A/14B Studio cross-stack E2E verification.
 
 Uses a temporary SQLite database, deterministic local fixture workflows seeded via
 the public Runtime SDK, and explicit test-only bearer tokens passed via environment
@@ -23,14 +23,21 @@ from agentruntime.application.configuration import (
     RuntimeConfiguration,
 )
 from agentruntime.application.service import ApplicationService
+from agentruntime.observability.config import TelemetryConfig, TraceExporterKind
+from agentruntime.reliability.errors import CategorizedError, ErrorCategory
 from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
 
 
-async def _seed_database(db_path: Path, policy: SecurityPolicy) -> None:
-    wf_ok = Workflow.from_dict(
+async def _seed_database(
+    db_path: Path,
+    policy: SecurityPolicy,
+    trace_export_path: Path | None = None,
+) -> dict[str, str]:
+    wf_ok_v1 = Workflow.from_dict(
         {
             "name": "studio_fixture_pipeline",
             "version": "1.0.0",
+            "description": "Original v1 single-step pipeline.",
             "steps": [
                 {
                     "id": "compute",
@@ -42,10 +49,138 @@ async def _seed_database(db_path: Path, policy: SecurityPolicy) -> None:
             ],
         }
     )
+    wf_ok_v2 = Workflow.from_dict(
+        {
+            "name": "studio_fixture_pipeline",
+            "version": "2.0.0",
+            "description": "Upgraded v2 two-step pipeline.",
+            "steps": [
+                {
+                    "id": "compute",
+                    "type": "function",
+                    "function": "math.double",
+                    "inputs": {"x": 10},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "finalize",
+                    "type": "function",
+                    "function": "math.double",
+                    "depends_on": [{"step_id": "compute"}],
+                    "inputs": {"x": 5},
+                    "outputs": ["doubled"],
+                },
+            ],
+        }
+    )
+    wf_diamond = Workflow.from_dict(
+        {
+            "name": "studio_diamond_dag",
+            "version": "1.0.0",
+            "description": "Parallel fan-out / fan-in diamond workflow.",
+            "steps": [
+                {
+                    "id": "seed",
+                    "type": "function",
+                    "function": "math.double",
+                    "inputs": {"x": 3},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "branch_a",
+                    "type": "function",
+                    "function": "math.double",
+                    "depends_on": [{"step_id": "seed"}],
+                    "inputs": {"x": 7},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "branch_b",
+                    "type": "function",
+                    "function": "math.double",
+                    "depends_on": [{"step_id": "seed"}],
+                    "inputs": {"x": 11},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "join",
+                    "type": "function",
+                    "function": "math.double",
+                    "depends_on": [{"step_id": "branch_a"}, {"step_id": "branch_b"}],
+                    "inputs": {"x": 2},
+                    "outputs": ["doubled"],
+                },
+            ],
+        }
+    )
+    wf_failure = Workflow.from_dict(
+        {
+            "name": "studio_failure_branch",
+            "version": "1.0.0",
+            "description": (
+                "One branch fails and skips downstream while independent branch succeeds."
+            ),
+            "steps": [
+                {
+                    "id": "root",
+                    "type": "function",
+                    "function": "math.double",
+                    "inputs": {"x": 4},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "fail_step",
+                    "type": "function",
+                    "function": "demo.fail",
+                    "depends_on": [{"step_id": "root"}],
+                    "outputs": ["never"],
+                },
+                {
+                    "id": "downstream_skipped",
+                    "type": "function",
+                    "function": "math.double",
+                    "depends_on": [{"step_id": "fail_step"}],
+                    "inputs": {"x": 1},
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "independent_ok",
+                    "type": "function",
+                    "function": "math.double",
+                    "depends_on": [{"step_id": "root"}],
+                    "inputs": {"x": 9},
+                    "outputs": ["doubled"],
+                },
+            ],
+        }
+    )
+    wf_retry = Workflow.from_dict(
+        {
+            "name": "studio_retry_demo",
+            "version": "1.0.0",
+            "description": "Transient failure on attempt 1 followed by success on attempt 2.",
+            "steps": [
+                {
+                    "id": "flaky",
+                    "type": "function",
+                    "function": "demo.flaky",
+                    "retry_policy": {
+                        "max_attempts": 3,
+                        "initial_delay_seconds": 0.01,
+                        "max_delay_seconds": 0.05,
+                        "backoff_multiplier": 1.0,
+                        "jitter_ratio": 0.0,
+                    },
+                    "outputs": ["ok"],
+                }
+            ],
+        }
+    )
     wf_approval = Workflow.from_dict(
         {
             "name": "studio_fixture_approval",
             "version": "1.0.0",
+            "description": "Workflow paused at a human approval gate.",
             "steps": [
                 {
                     "id": "gated",
@@ -58,11 +193,57 @@ async def _seed_database(db_path: Path, policy: SecurityPolicy) -> None:
         }
     )
 
-    async with Runtime(database=db_path, max_concurrency=2, security_policy=policy) as rt:
+    attempts_seen = {"flaky": 0}
+
+    def flaky_fn(_inp: dict[str, object]) -> dict[str, object]:
+        attempts_seen["flaky"] += 1
+        if attempts_seen["flaky"] == 1:
+            raise CategorizedError(
+                "Temporary upstream 503",
+                category=ErrorCategory.TEMPORARY_SERVICE,
+                code="TEMP_503",
+            )
+        return {"ok": True}
+
+    def fail_fn(_inp: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("Simulated deterministic branch failure")
+
+    telemetry = (
+        TelemetryConfig(
+            enabled=True,
+            trace_exporter=TraceExporterKind.LOCAL_JSON,
+            export_path=str(trace_export_path),
+        )
+        if trace_export_path is not None
+        else TelemetryConfig(enabled=False)
+    )
+
+    run_ids: dict[str, str] = {}
+    async with Runtime(
+        database=db_path,
+        max_concurrency=4,
+        security_policy=policy,
+        telemetry=telemetry,
+    ) as rt:
         rt.register_function("math.double", lambda inp: {"doubled": int(inp["x"]) * 2})
         rt.register_function("action.sensitive", lambda inp: {"done": inp["msg"]})
-        await rt.run(wf_ok, idempotency_key="e2e-ok-1")
-        await rt.run(wf_approval, idempotency_key="e2e-approval-1")
+        rt.register_function("demo.fail", fail_fn)
+        rt.register_function("demo.flaky", flaky_fn)
+
+        r_v1 = await rt.run(wf_ok_v1, idempotency_key="e2e-ok-1")
+        r_v2 = await rt.run(wf_ok_v2, idempotency_key="e2e-ok-2")
+        r_diamond = await rt.run(wf_diamond, idempotency_key="e2e-diamond-1")
+        r_fail = await rt.run(wf_failure, idempotency_key="e2e-fail-1")
+        r_retry = await rt.run(wf_retry, idempotency_key="e2e-retry-1")
+        r_app = await rt.run(wf_approval, idempotency_key="e2e-approval-1")
+
+        run_ids["v1"] = r_v1.id
+        run_ids["v2"] = r_v2.id
+        run_ids["diamond"] = r_diamond.id
+        run_ids["fail"] = r_fail.id
+        run_ids["retry"] = r_retry.id
+        run_ids["approval"] = r_app.id
+    return run_ids
 
 
 def main() -> None:
@@ -70,15 +251,17 @@ def main() -> None:
     port = int(os.environ.get("STUDIO_E2E_API_PORT", "8011"))
     reader_token = os.environ["STUDIO_E2E_READER_TOKEN"]
     operator_token = os.environ["STUDIO_E2E_OPERATOR_TOKEN"]
+    trace_out_raw = os.environ.get("STUDIO_E2E_TRACE_OUT")
+    trace_out = Path(trace_out_raw) if trace_out_raw else None
 
     policy = SecurityPolicy(
         policy_id="studio-e2e-policy",
         version="1.0.0",
         rules=(
             PolicyRule(
-                id="allow-double",
+                id="allow-demo",
                 effect=PolicyDecision.ALLOW,
-                handler_names=("math.double",),
+                handler_names=("math.double", "demo.fail", "demo.flaky"),
             ),
             PolicyRule(
                 id="approve-sensitive",
@@ -90,12 +273,12 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="agentruntime_studio_e2e_") as tmp:
         db_path = Path(tmp) / "studio_e2e.db"
-        asyncio.run(_seed_database(db_path, policy))
+        asyncio.run(_seed_database(db_path, policy, trace_export_path=trace_out))
 
         service = ApplicationService(
             RuntimeConfiguration(
                 database=db_path,
-                max_concurrency=2,
+                max_concurrency=4,
                 security_policy=policy,
             )
         )

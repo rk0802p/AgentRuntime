@@ -2,7 +2,6 @@ import { useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   GitBranch,
   History,
   LayoutDashboard,
@@ -29,17 +28,19 @@ const PRIMARY_NAV = [
 
 const FUTURE_NAV = [
   { label: "Approvals", icon: ShieldAlert, tag: "14C" },
-  { label: "Traces", icon: Activity, tag: "14B" },
   { label: "Replay", icon: History, tag: "14C" },
   { label: "Tools", icon: Wrench, tag: "Planned" },
 ] as const;
 
-const PAGE_TITLES: Record<string, string> = {
-  "/": "Overview",
-  "/workflows": "Workflows",
-  "/runs": "Runs",
-  "/diagnostics": "Diagnostics",
-};
+function getPageTitle(pathname: string): string {
+  if (pathname === "/") return "Overview";
+  if (pathname === "/workflows") return "Workflows";
+  if (pathname.startsWith("/workflows/")) return "Workflow Detail";
+  if (pathname === "/runs") return "Runs";
+  if (pathname.startsWith("/runs/")) return "Run Inspector";
+  if (pathname === "/diagnostics") return "Diagnostics";
+  return "AgentRuntime Studio";
+}
 
 export function AppShell() {
   const location = useLocation();
@@ -48,7 +49,7 @@ export function AppShell() {
   const healthQuery = useRuntimeHealthQuery();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const pageTitle = PAGE_TITLES[location.pathname] ?? "AgentRuntime Studio";
+  const pageTitle = getPageTitle(location.pathname);
   const runtimeHealthy = healthQuery.data?.status === "ok";
   const runtimeVersion = healthQuery.data?.version;
 
@@ -68,7 +69,7 @@ export function AppShell() {
           </div>
           <div className="leading-tight">
             <div className="text-sm font-semibold text-[var(--text-primary)]">AgentRuntime</div>
-            <div className="text-[11px] text-[var(--text-muted)]">Studio · Stage 14A</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Studio · Stage 14B</div>
           </div>
         </div>
         <button

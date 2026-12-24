@@ -51,3 +51,38 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-A20 | Existing packaging remains valid | `pyproject.toml` excludes `studio/node_modules/**` and `studio/dist/**`; wheel packages `src/agentruntime` only | PASS |
 | STUDIO-A21 | Documentation and learning journal are updated | `studio/README.md`, `docs/STUDIO_*.md`, `docs/LEARNING_JOURNAL.md`, `docs/PROGRESS.md`, `docs/ROADMAP.md`, `docs/LIMITATIONS.md`, `README.md` | PASS |
 | STUDIO-A22 | Git working tree is clean after checkpoint | Verified post-commit via `git status --short` | PASS |
+
+## Stage 14B — Workflow Visualization, Execution Inspection & Observability Acceptance Matrix
+
+| ID | Requirement | Verification Evidence | Status |
+|---|---|---|---|
+| STUDIO-B01 | Stage 14A closure verification completed | Re-ran `uv sync --locked --all-extras`, `mypy` (95 files), `ruff`, `pytest` (`423 passed`), `npm ci`/`lint`/`typecheck`/`test`/`build` (`25 passed`), wheel/sdist exclusion check | PASS |
+| STUDIO-B02 | Existing backend and frontend suites pass | Backend `mypy` + `ruff` + `test_stage10_interfaces.py` (`6 passed`) + final full `pytest`; frontend `38 passed` | PASS |
+| STUDIO-B03 | Frontend dependency installation remains reproducible | `@xyflow/react` pinned in `studio/package-lock.json` (`273` packages, `0` vulnerabilities) | PASS |
+| STUDIO-B04 | Workflow details match canonical backend definitions | `WorkflowDetailPage` consumes `GET /api/v1/workflows/{workflow_version_id}`; verified in Playwright | PASS |
+| STUDIO-B05 | DAG node and dependency counts are correct | Diamond DAG unit test (`4` nodes, `4` deps, `1` data ref) + Playwright check on `studio_diamond_dag` | PASS |
+| STUDIO-B06 | Interactive graph navigation works | `@xyflow/react` pan/zoom/fit-view/minimap + keyboard-accessible step navigator chips | PASS |
+| STUDIO-B07 | Historical runs use the correct workflow version | Added `workflow_version_id` to `RunDetailResponse`; hash mismatch disables graph; Playwright verified v1 (`1` step) vs v2 (`2` steps) | PASS |
+| STUDIO-B08 | Runtime overlays match persisted step states | `applyStepStatusOverlay()` preserves positions; Playwright asserted `data-step-status` attributes | PASS |
+| STUDIO-B09 | Step Inspector displays actual available records | Shows `step_run_id`, `logical_operation_id`, status, attempts, errors, redacted output, declared config | PASS |
+| STUDIO-B10 | Attempt history distinguishes retries and recovery | Playwright verified `Attempt #1` (failed `TEMP_503`) + `Attempt #2` (succeeded) on `studio_retry_demo` | PASS |
+| STUDIO-B11 | Event timeline preserves authoritative ordering | Sorted by monotonic `sequence`, deduped by `event_id`, gap warning; Playwright verified `#1`–`#19` | PASS |
+| STUDIO-B12 | Event filtering and pagination are accurate | Server-side `step_id` & `event_type` prefix filters + loaded-page search label + exact `total_matching` | PASS |
+| STUDIO-B13 | Graph and timeline selection correlate correctly | Playwright clicked `step:seed` in Events tab -> jumped to Execution Graph with `seed` selected | PASS |
+| STUDIO-B14 | Failure propagation is accurately visualized | Playwright verified `fail_step` (`failed`), `downstream_skipped` (`skipped`), `independent_ok` (`succeeded`) | PASS |
+| STUDIO-B15 | Recovery-retained steps are accurately represented | `RunInspectorPage` surfaces `recovery.step_retained` event counts; `classifyAttemptLabel` marks recovery re-execution | PASS |
+| STUDIO-B16 | Unknown outcome has distinct visual semantics | Unit test verified `unknown_outcome` uses violet `reconcile` tone + reconciliation warning banner (never red/green) | PASS |
+| STUDIO-B17 | Trace waterfall uses actual timing information | `BigInt` nanosecond subtraction unit test + Playwright verified real `511.3 ms` exported trace waterfall | PASS |
+| STUDIO-B18 | Span parent-child relationships and links are accurate | Unit tests cover nesting, concurrent overlap, orphan roots, and separate `links[]` | PASS |
+| STUDIO-B19 | Missing or incomplete telemetry is handled safely | Empty state when no spans loaded; invalid/missing timestamps flagged without fabricated durations | PASS |
+| STUDIO-B20 | Detail views preserve session isolation | All Stage 14B query keys start with `["session", sessionId, ...]` and auto-disconnect on `401` | PASS |
+| STUDIO-B21 | Payload rendering is safe and appropriately bounded | `SafeJsonInspector` unit test confirms `<script>`/`<img>` render as inert text; bounded depth/items | PASS |
+| STUDIO-B22 | Existing backend authorization is preserved | Zero auth relaxations; additive `workflow_version_id` remains behind `require_reader` | PASS |
+| STUDIO-B23 | No execution mutation occurs during inspection | Playwright verified `mutating === []` across entire Stage 14A/14B inspection flow | PASS |
+| STUDIO-B24 | Graph updates preserve relevant user context | `buildWorkflowGraph` memoized on `definition`; `applyStepStatusOverlay` keeps `(x, y)` unchanged | PASS |
+| STUDIO-B25 | Real browser integration tests pass | Playwright (`msedge`) `1 passed (8.0s)` against live FastAPI + built `dist/` + exported OTel `.jsonl` | PASS |
+| STUDIO-B26 | Representative resource measurements recorded | `5/20/100`-node layout medians `0.024/0.117/0.471 ms` (`n=25`); Vite build `671 ms` | PASS |
+| STUDIO-B27 | Desktop and responsive visual checks completed | Inspected `1366x768` & `390x844` screenshots; `CodeId` wrapping resolved (`whitespace-nowrap`) | PASS |
+| STUDIO-B28 | Documentation and learning journal updated | `STUDIO_VISUALIZATION.md`, `STUDIO_EXECUTION_INSPECTION.md`, `STUDIO_TRACING.md`, `LEARNING_JOURNAL.md`, `PROGRESS.md`, `ROADMAP.md`, `LIMITATIONS.md` | PASS |
+| STUDIO-B29 | Final regression and packaging checks pass | Wheel/sdist exclusions verified; `mypy`, `ruff`, `vitest`, `playwright`, `git diff --check` | PASS |
+| STUDIO-B30 | Git checkpoint created with a clean working tree | Verified post-commit via `git status --short` | PASS |

@@ -60,6 +60,7 @@ class DetailedRunInspection:
 
     run_id: str
     status: RunStatus
+    workflow_version_id: str
     workflow_name: str
     workflow_version: str
     workflow_hash: str
@@ -201,6 +202,7 @@ class ExecutionInspector:
         return DetailedRunInspection(
             run_id=base.run.context.run_id,
             status=base.run.context.status,
+            workflow_version_id=base.workflow_version.id,
             workflow_name=wf_def.name,
             workflow_version=wf_def.version,
             workflow_hash=base.workflow_version.definition_hash,

@@ -70,10 +70,10 @@ studio/src/
   - `/api/v1/runs`: every `5s` **only** when at least one loaded run is in an active status
   - `/api/v1/workflows`: `60s` stale time, manual refresh
 
-## Stage 14B Integration Groundwork
+## Stage 14B Extensions (Implemented)
 
-Stage 14B (interactive DAG visualization, run/step inspector, event timeline, trace waterfall) can plug in cleanly without changing Stage 14A boundaries:
-- Add `getWorkflow(workflowId)`, `getRun(runId)`, `getRunAttempts(runId)`, `getRunEvents(runId, ...)`, and `getRunTrace(runId)` to `src/lib/api/client.ts` with corresponding validators and query keys.
-- Derive DAG graph nodes/edges purely from `WorkflowDetailResponse.definition` (canonical backend format), never from a parallel frontend workflow format.
-- Overlay `StepSummaryResponse.status` directly onto graph nodes by `step_id`.
-- Keep all Stage 14B inspection endpoints strictly read-only.
+- **Workflow Detail & DAG** (`/workflows/:workflowId`): `buildWorkflowGraph()` + `computeLayeredLayout()` (pure deterministic Kahn + longest-path rank + barycenter ordering) rendered with `@xyflow/react` and custom `StepNode`.
+- **Run Inspector** (`/runs/:runId`): pins the exact historical `workflow_version_id` (verifying `workflow_hash === definition_hash`), overlays persisted `StepSummaryResponse` states without recomputing layout, and preserves attempt history per step.
+- **Event Timeline**: server-side paginated/filtered events ordered by authoritative `sequence`, deduplicated by `event_id`, cross-linked to graph step selection.
+- **Trace Explorer**: renders persisted `run_trace_segments` from `GET /api/v1/runs/{run_id}/trace` plus an optional client-side `.jsonl` OpenTelemetry span waterfall using `BigInt` nanosecond subtraction.
+- **Route code-splitting**: `WorkflowDetailPage` and `RunInspectorPage` are lazy-loaded via `React.lazy`.

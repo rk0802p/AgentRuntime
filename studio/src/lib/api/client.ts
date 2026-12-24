@@ -1,17 +1,31 @@
 import { STUDIO_CONFIG } from "@/lib/configuration/config";
 import { StudioApiError } from "./errors";
 import {
+  parseAttemptList,
+  parseEventPage,
   parseHealthResponse,
   parseMetricsSummary,
+  parseRunDetail,
   parseRunList,
+  parseRunMetrics,
+  parseRunTrace,
   parseRuntimeStatus,
+  parseStepList,
+  parseWorkflowDetail,
   parseWorkflowList,
 } from "./validators";
 import type {
+  AttemptSummaryResponse,
+  EventPageResponse,
   HealthResponse,
   PersistedMetricsSummary,
+  RunDetailResponse,
   RunListItem,
+  RunMetricsResponse,
+  RunTraceResponse,
   SafeRuntimeStatus,
+  StepSummaryResponse,
+  WorkflowDetailResponse,
   WorkflowSummary,
 } from "@/types/api";
 
@@ -39,6 +53,15 @@ export interface ListRunsParams {
   offset?: number;
   status?: string | null;
   workflowName?: string | null;
+}
+
+export interface ListEventsParams {
+  fromSequence?: number | null;
+  toSequence?: number | null;
+  stepId?: string | null;
+  eventType?: string | null;
+  offset?: number;
+  limit?: number;
 }
 
 export function buildAuthHeader(token: string | null | undefined): Record<string, string> {
@@ -268,6 +291,65 @@ export function createApiClient(options: ApiClientOptions = {}) {
       });
       const data = await requestJson(`/api/v1/runs${qs}`, reqOpts);
       return parseRunList(data);
+    },
+
+    async getWorkflow(
+      workflowVersionId: string,
+      reqOpts: RequestOptions = {},
+    ): Promise<WorkflowDetailResponse> {
+      const data = await requestJson(
+        `/api/v1/workflows/${encodeURIComponent(workflowVersionId)}`,
+        reqOpts,
+      );
+      return parseWorkflowDetail(data);
+    },
+
+    async getRun(runId: string, reqOpts: RequestOptions = {}): Promise<RunDetailResponse> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}`, reqOpts);
+      return parseRunDetail(data);
+    },
+
+    async getRunSteps(runId: string, reqOpts: RequestOptions = {}): Promise<StepSummaryResponse[]> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/steps`, reqOpts);
+      return parseStepList(data);
+    },
+
+    async getRunAttempts(
+      runId: string,
+      reqOpts: RequestOptions = {},
+    ): Promise<AttemptSummaryResponse[]> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/attempts`, reqOpts);
+      return parseAttemptList(data);
+    },
+
+    async listRunEvents(
+      runId: string,
+      params: ListEventsParams = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<EventPageResponse> {
+      const qs = buildQueryString({
+        from_sequence: params.fromSequence ?? null,
+        to_sequence: params.toSequence ?? null,
+        step_id: params.stepId ?? null,
+        event_type: params.eventType ?? null,
+        offset: params.offset ?? 0,
+        limit: params.limit ?? 100,
+      });
+      const data = await requestJson(
+        `/api/v1/runs/${encodeURIComponent(runId)}/events${qs}`,
+        reqOpts,
+      );
+      return parseEventPage(data);
+    },
+
+    async getRunTrace(runId: string, reqOpts: RequestOptions = {}): Promise<RunTraceResponse> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/trace`, reqOpts);
+      return parseRunTrace(data);
+    },
+
+    async getRunMetrics(runId: string, reqOpts: RequestOptions = {}): Promise<RunMetricsResponse> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/metrics`, reqOpts);
+      return parseRunMetrics(data);
     },
   };
 }

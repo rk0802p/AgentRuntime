@@ -2,10 +2,10 @@
 
 ## Current status
 
-- Current stage: Stage 14A — Local Operations Dashboard Foundation (**AgentRuntime Studio**)
-- Overall progress: 14 / 14 mandatory stages verified (Stages 0–13) + Stage 14A complete (14B–14D pending)
+- Current stage: Stage 14B — Workflow Visualization, Execution Inspection and Observability (**AgentRuntime Studio**)
+- Overall progress: 14 / 14 mandatory stages verified (Stages 0–13) + Stage 14A & 14B complete (14C–14D pending)
 - Current branch: `main`
-- Last verified commit: `81b64b2` (Stage 13)
+- Last verified commit: `73bd0c3` (Stage 14A)
 - Last verification date: 2026-12-24
 
 ## Completed stages
@@ -26,7 +26,8 @@
 | 11 | PASS | `ee11a28` | `pytest` (402 passed; +11 Stage 11 `REF-001`–`REF-015` tests), all 3 reference demos, `ruff`, `mypy --strict` |
 | 12 | PASS | `521b95f` | `pytest` (423 passed; +10 Hypothesis, +7 fault/stress/crash, +4 security audit), `80%` combined stmt+branch coverage, `benchmarks/runner.py`, `.github/workflows/ci.yml`, `ProviderError` retry fix, `ruff`, `mypy --strict` |
 | 13 | PASS | `81b64b2` | Version `0.1.0`, `uv build` wheel (`212,200` B) & sdist (`443,399` B, `benchmarks/results/**` excluded), isolated core/`[all]`/sdist install smoke tests (`scripts/release_smoke_test.py`), `pytest` (`423 passed`), `ruff`, `mypy --strict`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/RELEASE_NOTES_v0.1.0.md` |
-| 14A | PASS | `HEAD` | **AgentRuntime Studio** foundation (`studio/`): React + strict TypeScript + Vite + Tailwind v4 + TanStack Query; in-memory bearer-token auth; read-only Overview, Workflows, Runs, Diagnostics; `25` unit/component tests; cross-stack Playwright E2E (`1 passed` via `msedge` against live FastAPI + built `dist/`) + 7 screenshots; `docs/STUDIO_*.md` |
+| 14A | PASS | `73bd0c3` | **AgentRuntime Studio** foundation (`studio/`): React + strict TypeScript + Vite + Tailwind v4 + TanStack Query; in-memory bearer-token auth; read-only Overview, Workflows, Runs, Diagnostics; `25` unit/component tests; cross-stack Playwright E2E (`1 passed` via `msedge` against live FastAPI + built `dist/`) + 7 screenshots; `docs/STUDIO_*.md` |
+| 14B | PASS | `HEAD` | **AgentRuntime Studio** execution visualization & observability: `@xyflow/react` DAG + custom deterministic layered layout (`workflowGraph.ts`), workflow detail (`/workflows/:workflowId`), Run Inspector (`/runs/:runId`) with historical `workflow_version_id` pinning + `hash` check, Step/Attempt Inspector, authoritative sequence Event Timeline, `BigInt` nanosecond Trace Waterfall (`.jsonl` import) + persisted `trace_segments`; additive `RunDetailResponse.workflow_version_id`; `38` unit tests; Playwright E2E (`1 passed`, 0 mutations) + 7 new screenshots; `5/20/100`-node layout benchmark (`0.024/0.117/0.471 ms` median) |
 
 ## Current implementation
 

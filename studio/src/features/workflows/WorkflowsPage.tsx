@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ChevronRight, Search } from "lucide-react";
 import { RequireSession } from "@/features/auth/RequireSession";
 import { useWorkflowsQuery } from "@/lib/query/hooks";
 import { STUDIO_CONFIG } from "@/lib/configuration/config";
@@ -100,13 +101,19 @@ function WorkflowsContent() {
                   <th className="px-4 py-2.5">Steps</th>
                   <th className="px-4 py-2.5">Definition Hash</th>
                   <th className="px-4 py-2.5">Created</th>
+                  <th className="px-4 py-2.5 text-right">Inspect</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {filtered.map((wf) => (
                   <tr key={wf.workflow_version_id} className="hover:bg-[var(--bg-canvas)]">
                     <td className="px-4 py-2.5">
-                      <span className="font-medium text-[var(--text-primary)]">{wf.name}</span>
+                      <Link
+                        to={`/workflows/${encodeURIComponent(wf.workflow_version_id)}`}
+                        className="font-medium text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
+                      >
+                        {wf.name}
+                      </Link>
                       <span className="ml-1.5 font-mono text-xs text-[var(--text-muted)]">
                         v{wf.version}
                       </span>
@@ -127,6 +134,15 @@ function WorkflowsContent() {
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[var(--text-secondary)]">
                       {formatTimestamp(wf.created_at)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                      <Link
+                        to={`/workflows/${encodeURIComponent(wf.workflow_version_id)}`}
+                        className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--accent)] hover:underline"
+                      >
+                        Inspect
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
                     </td>
                   </tr>
                 ))}

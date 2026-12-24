@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/AuthContext";
 import { isAuthFailure, StudioApiError } from "@/lib/api/errors";
 import { STUDIO_CONFIG } from "@/lib/configuration/config";
-import { queryKeys } from "@/lib/query/keys";
+import { queryKeys, type EventListKeyParams } from "@/lib/query/keys";
 import { getRunStatusMeta } from "@/lib/formatting/format";
 
 /**
@@ -105,6 +105,117 @@ export function useRunsQuery(params: {
       }
       return false;
     },
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+// ---------------------------------------------------------------------------
+// Stage 14B — Detail & observability queries (strictly session-scoped, read-only)
+// ---------------------------------------------------------------------------
+
+export function useWorkflowDetailQuery(workflowVersionId: string | null | undefined) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = workflowVersionId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.workflowDetail(sessionId, id),
+    queryFn: ({ signal }) => apiClient.getWorkflow(id, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    // Immutable workflow definitions never change once persisted.
+    staleTime: Infinity,
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useRunDetailQuery(runId: string | null | undefined, pollIfActive = true) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = runId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.runDetail(sessionId, id),
+    queryFn: ({ signal }) => apiClient.getRun(id, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    staleTime: STUDIO_CONFIG.polling.runsStaleMs,
+    refetchInterval: (q) => {
+      if (!isAuthenticated || !pollIfActive || q.state.status === "error") {
+        return false;
+      }
+      const status = q.state.data?.status;
+      if (status && getRunStatusMeta(status).isActive) {
+        return STUDIO_CONFIG.polling.activeRunsMs;
+      }
+      return false;
+    },
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useRunAttemptsQuery(runId: string | null | undefined, isActive = false) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = runId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.runAttempts(sessionId, id),
+    queryFn: ({ signal }) => apiClient.getRunAttempts(id, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    staleTime: isActive ? STUDIO_CONFIG.polling.runsStaleMs : 30_000,
+    refetchInterval: (q) =>
+      isAuthenticated && isActive && q.state.status !== "error"
+        ? STUDIO_CONFIG.polling.activeRunsMs
+        : false,
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useRunEventsQuery(
+  runId: string | null | undefined,
+  params: EventListKeyParams,
+  isActive = false,
+) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = runId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.runEvents(sessionId, id, params),
+    queryFn: ({ signal }) => apiClient.listRunEvents(id, params, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    staleTime: isActive ? STUDIO_CONFIG.polling.runsStaleMs : 30_000,
+    refetchInterval: (q) =>
+      isAuthenticated && isActive && q.state.status !== "error"
+        ? STUDIO_CONFIG.polling.activeRunsMs
+        : false,
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useRunTraceQuery(runId: string | null | undefined) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = runId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.runTrace(sessionId, id),
+    queryFn: ({ signal }) => apiClient.getRunTrace(id, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    staleTime: 15_000,
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useRunMetricsQuery(runId: string | null | undefined) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = runId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.runMetrics(sessionId, id),
+    queryFn: ({ signal }) => apiClient.getRunMetrics(id, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    staleTime: 15_000,
     retry: (count, err) => !isAuthFailure(err) && count < 1,
   });
   useDisconnectOnUnauthorized(query.error);

@@ -245,9 +245,12 @@ function OverviewContent() {
                         <CodeId value={run.run_id} label="run ID" />
                       </td>
                       <td className="px-4 py-2.5">
-                        <span className="font-medium text-[var(--text-primary)]">
+                        <Link
+                          to={`/runs/${encodeURIComponent(run.run_id)}`}
+                          className="font-medium text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
+                        >
                           {run.workflow_name}
-                        </span>
+                        </Link>
                         <span className="ml-1.5 font-mono text-xs text-[var(--text-muted)]">
                           v{run.workflow_version}
                         </span>

@@ -152,6 +152,7 @@ class ReplayEngine:
                     inspection = DetailedRunInspection(
                         run_id=run_id,
                         status=run_record.context.status,
+                        workflow_version_id=wf_ver.id,
                         workflow_name=workflow.name,
                         workflow_version=workflow.version,
                         workflow_hash=wf_ver.definition_hash,

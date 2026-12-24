@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { ChevronRight } from "lucide-react";
 import { RequireSession } from "@/features/auth/RequireSession";
 import { useRunsQuery } from "@/lib/query/hooks";
 import { STUDIO_CONFIG } from "@/lib/configuration/config";
@@ -154,6 +156,7 @@ function RunsContent() {
                   <th className="px-4 py-2.5">Completed</th>
                   <th className="px-4 py-2.5">Duration</th>
                   <th className="px-4 py-2.5">Error</th>
+                  <th className="px-4 py-2.5 text-right">Inspect</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -165,9 +168,12 @@ function RunsContent() {
                         <CodeId value={run.run_id} label="run ID" />
                       </td>
                       <td className="px-4 py-2.5">
-                        <span className="font-medium text-[var(--text-primary)]">
+                        <Link
+                          to={`/workflows/${encodeURIComponent(run.workflow_version_id)}`}
+                          className="font-medium text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
+                        >
                           {run.workflow_name}
-                        </span>
+                        </Link>
                         <span className="ml-1.5 font-mono text-xs text-[var(--text-muted)]">
                           v{run.workflow_version}
                         </span>
@@ -186,6 +192,15 @@ function RunsContent() {
                       </td>
                       <td className="px-4 py-2.5 font-mono text-xs text-[var(--status-danger-fg)]">
                         {run.error_code ?? <span className="text-[var(--text-muted)]">—</span>}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                        <Link
+                          to={`/runs/${encodeURIComponent(run.run_id)}`}
+                          className="inline-flex items-center gap-0.5 text-xs font-medium text-[var(--accent)] hover:underline"
+                        >
+                          Inspect
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Link>
                       </td>
                     </tr>
                   );

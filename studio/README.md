@@ -2,16 +2,18 @@
 
 **AgentRuntime Studio** is the lightweight, local-first operations dashboard for **AgentRuntime** (Stage 14A foundation). It communicates exclusively through the existing FastAPI local REST API and never accesses SQLite directly.
 
-## Scope (Stage 14A)
+## Scope (Stages 14A & 14B)
 
 - Runtime connectivity & health badge (`/health`)
 - In-memory bearer-token session management (`Connect` / `Disconnect`)
 - **Overview** — authoritative DB-wide run metrics (`/api/v1/metrics`), safe engine metadata, and recent runs
-- **Workflows** — read-only listing of registered immutable workflow versions with page-scoped filter and pagination
-- **Runs** — read-only execution listing with server-side `status` and `workflow_name` filters, pagination, and unknown-status safety
+- **Workflows & Detail DAG** (`/workflows`, `/workflows/:workflowId`) — read-only catalog, canonical immutable DAG visualization (`@xyflow/react`), scheduling vs data-ref edge toggle, and selected-step configuration inspector
+- **Runs & Run Inspector** (`/runs`, `/runs/:runId`) — server-side filtered run list, historical `workflow_version_id` pinning + hash verification, live status overlays, step & attempt history inspector, `SafeJsonInspector`
+- **Event Timeline** — sequence-ordered, paginated, server-side filtered events cross-linked to the DAG
+- **Trace Explorer** — persisted `run_trace_segments` table + client-side `.jsonl` OpenTelemetry span waterfall (`BigInt` nanosecond precision)
 - **Diagnostics** — safe runtime status and optional component availability (raw absolute DB filesystem path omitted)
 
-Future stages (not yet implemented): interactive DAG/trace inspection (**14B**), approvals/run controls/replay UI (**14C**), and full UX/a11y/release polish (**14D**).
+Future stages (not yet implemented): approvals/run controls/replay UI (**14C**), and full UX/a11y/release polish (**14D**).
 
 ## Requirements
 

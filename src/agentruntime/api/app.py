@@ -448,6 +448,7 @@ def create_app(
         return RunDetailResponse(
             run_id=ins.run_id,
             status=ins.status.value,
+            workflow_version_id=ins.workflow_version_id,
             workflow_name=ins.workflow_name,
             workflow_version=ins.workflow_version,
             workflow_hash=ins.workflow_hash,

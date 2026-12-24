@@ -33,6 +33,19 @@ function makeFakeClient(overrides: Partial<StudioApiClient> = {}): StudioApiClie
     getMetrics: vi.fn(),
     listWorkflows: vi.fn().mockResolvedValue([]),
     listRuns: vi.fn().mockResolvedValue([]),
+    getWorkflow: vi.fn(),
+    getRun: vi.fn(),
+    getRunSteps: vi.fn().mockResolvedValue([]),
+    getRunAttempts: vi.fn().mockResolvedValue([]),
+    listRunEvents: vi.fn().mockResolvedValue({
+      run_id: "",
+      total_matching: 0,
+      offset: 0,
+      limit: 50,
+      events: [],
+    }),
+    getRunTrace: vi.fn(),
+    getRunMetrics: vi.fn(),
     ...overrides,
   };
 }

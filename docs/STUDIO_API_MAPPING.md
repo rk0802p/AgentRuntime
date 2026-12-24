@@ -42,7 +42,7 @@ All error responses use:
 | Validate workflow | `/api/v1/workflows/validate` | `POST` | `reader` | Read-only (no write) | None | `WorkflowValidateRequest` -> `WorkflowValidateResponse` | Future |
 | Register workflow | `/api/v1/workflows` | `POST` | `operator` | Mutating (`201`) | None | `WorkflowRegisterRequest` -> `WorkflowSummaryResponse` | Future |
 | List runs | `/api/v1/runs` | `GET` | `reader` | Read-only | `limit` (1–200, default 50), `offset` (>=0), filters: `status`, `workflow_name`. Returns raw JSON array (no total). | `RunListItemResponse[]` | **14A** |
-| Get run detail | `/api/v1/runs/{run_id}` | `GET` | `reader` | Read-only | None | `RunDetailResponse` (steps, attempt/event counts, terminal error) | **14B** |
+| Get run detail | `/api/v1/runs/{run_id}` | `GET` | `reader` | Read-only | None | `RunDetailResponse` (includes `workflow_version_id`, steps, attempt/event counts, terminal error) | **14B** |
 | Get run steps | `/api/v1/runs/{run_id}/steps` | `GET` | `reader` | Read-only | None | `StepSummaryResponse[]` | **14B** |
 | Get run attempts | `/api/v1/runs/{run_id}/attempts` | `GET` | `reader` | Read-only | None | `AttemptSummaryResponse[]` | **14B** |
 | List run events | `/api/v1/runs/{run_id}/events` | `GET` | `reader` | Read-only | `from_sequence`, `to_sequence`, `step_id`, `event_type`, `offset`, `limit` (returns `total_matching`) | `EventPageResponse` | **14B** |
@@ -66,13 +66,20 @@ All error responses use:
 5. **No dedicated database integrity check endpoint:** `agentruntime db check` exists in the CLI/application layer, not yet as a REST route. Diagnostics reports the safe runtime status fields available over HTTP and notes that `PRAGMA integrity_check` is not exposed via the REST API.
 6. **Raw `database_path` in `RuntimeStatusResponse`:** The API returns `database_path`, which may contain an absolute local filesystem path. Studio strips/omits this value before rendering in Diagnostics.
 
-## Stage 14A Endpoints Consumed
+## Stage 14A & 14B Endpoints Consumed
 
-Stage 14A makes **only** read-only `GET` requests:
-- `GET /health`
-- `GET /api/v1/runtime/status`
-- `GET /api/v1/metrics`
-- `GET /api/v1/workflows?limit=...&offset=...`
-- `GET /api/v1/runs?limit=...&offset=...&status=...&workflow_name=...`
+Stage 14A and Stage 14B make **only** read-only `GET` requests:
+- **14A:**
+  - `GET /health`
+  - `GET /api/v1/runtime/status`
+  - `GET /api/v1/metrics`
+  - `GET /api/v1/workflows?limit=...&offset=...`
+  - `GET /api/v1/runs?limit=...&offset=...&status=...&workflow_name=...`
+- **14B (added):**
+  - `GET /api/v1/workflows/{workflow_version_id}`
+  - `GET /api/v1/runs/{run_id}` (now includes additive `workflow_version_id` for deterministic historical pinning)
+  - `GET /api/v1/runs/{run_id}/attempts`
+  - `GET /api/v1/runs/{run_id}/events?step_id=...&event_type=...&offset=...&limit=...`
+  - `GET /api/v1/runs/{run_id}/trace`
 
-Zero `POST`, `PUT`, `PATCH`, or `DELETE` requests are issued during Stage 14A.
+Zero `POST`, `PUT`, `PATCH`, or `DELETE` requests are issued during Stage 14A or Stage 14B.
