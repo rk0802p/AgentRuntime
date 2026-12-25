@@ -141,10 +141,16 @@ class AgentLoopRunner:
         extra_secrets: Sequence[str] = (),
         fault_hook: Callable[[str], None] | None = None,
         observability: Any | None = None,
+        parallel_tool_calls: bool = True,
+        max_parallel_tool_calls: int = 4,
     ) -> None:
+        if max_parallel_tool_calls < 1:
+            raise ValueError("max_parallel_tool_calls must be >= 1.")
         self._providers = provider_registry
         self._tools = tool_registry
         self._observability = observability
+        self._parallel_tool_calls = parallel_tool_calls
+        self._max_parallel_tool_calls = max_parallel_tool_calls
         self._policy = security_policy if security_policy is not None else default_deny_policy()
         self._evaluator = PolicyEvaluator(self._policy)
         self._persistence = persistence
@@ -158,6 +164,39 @@ class AgentLoopRunner:
     def _fire_hook(self, boundary: str) -> None:
         if self._fault_hook is not None:
             self._fault_hook(boundary)
+
+    def _can_parallelize_read_only_batch(
+        self,
+        step: StepDefinition,
+        ctx: InMemoryRunContext,
+        tool_calls: Sequence[ToolCallRequest],
+    ) -> bool:
+        """Return True only when every tool call in the batch is trusted READ_ONLY + ALLOW."""
+        if not self._parallel_tool_calls or len(tool_calls) < 2:
+            return False
+        for tc in tool_calls:
+            try:
+                entry = self._tools.get(tc.tool_name)
+            except Exception:
+                return False
+            if entry.side_effect is not SideEffectCategory.READ_ONLY:
+                return False
+            eval_res = self._evaluator.evaluate(
+                AuthorizationRequest(
+                    workflow_name=ctx.workflow.name,
+                    step_id=step.id,
+                    step_type=StepType.TOOL,
+                    handler_name=entry.name,
+                    handler_version=entry.version,
+                    side_effect=entry.side_effect,
+                    arguments=tc.arguments,
+                    argument_hash=sha256_hex(tc.arguments),
+                    workflow_allowed_tools=step.allowed_tools,
+                )
+            )
+            if eval_res.decision is not PolicyDecision.ALLOW:
+                return False
+        return True
 
     def _resolve_budget_limits(
         self,
@@ -916,10 +955,145 @@ class AgentLoopRunner:
                     AgentToolRequestRecord
                 ] = await self._agent_repo.list_tool_requests(model_call_rec.model_call_id)
                 self._fire_hook("after_tool_request")
-                for req_rec in tool_requests:
-                    if req_rec.status in {"succeeded", "failed", "denied", "cancelled"}:
-                        continue
+                pending_reqs = [
+                    r
+                    for r in tool_requests
+                    if r.status not in {"succeeded", "failed", "denied", "cancelled"}
+                ]
+                pending_tcs = [
+                    ToolCallRequest(
+                        call_id=r.provider_call_id,
+                        tool_name=r.tool_name,
+                        arguments=r.arguments,
+                    )
+                    for r in pending_reqs
+                ]
+                if self._can_parallelize_read_only_batch(step, ctx, pending_tcs):
+                    # 1. Pre-flight repeated-call checks & reserve budgets in request order.
+                    sigs_and_counts: list[tuple[str, int]] = []
+                    for req_rec in pending_reqs:
+                        sig = compute_tool_call_signature(req_rec.tool_name, req_rec.arguments)
+                        if sig == last_tool_sig:
+                            repeated_count += 1
+                        else:
+                            last_tool_sig = sig
+                            repeated_count = 1
+                        if repeated_count > limits.max_repeated_tool_calls:
+                            await self._agent_repo.update_session_state(
+                                session_id=session.session_id,
+                                run_id=ctx.run_id,
+                                step_id=step.id,
+                                step_run_id=step_exec.step_run_id,
+                                correlation_id=ctx.run_context.correlation_id,
+                                status="budget_exceeded",
+                                terminal_error={"code": "REPEATED_TOOL_CALL_LIMIT"},
+                                event_type=EventType.AGENT_STOPPED,
+                                event_payload={
+                                    "session_id": session.session_id,
+                                    "reason": "REPEATED_TOOL_CALL_LIMIT",
+                                    "tool_name": req_rec.tool_name,
+                                    "repeated_count": repeated_count,
+                                },
+                                now=self._clock.now(),
+                            )
+                            raise BudgetError(
+                                f"Repeated tool-call limit ({limits.max_repeated_tool_calls}) "
+                                f"exceeded for '{req_rec.tool_name}'.",
+                                code="REPEATED_TOOL_CALL_LIMIT",
+                            )
+                        sigs_and_counts.append((sig, repeated_count))
+                        await self._agent_repo.reserve_tool_call_budget(
+                            session_id=session.session_id,
+                            run_id=ctx.run_id,
+                            step_run_id=step_exec.step_run_id,
+                            step_id=step.id,
+                            correlation_id=ctx.run_context.correlation_id,
+                            logical_operation_id=req_rec.logical_operation_id,
+                            now=self._clock.now(),
+                        )
+                    # 2. Dispatch eligible READ_ONLY + ALLOW tools concurrently with a bound.
+                    sem = asyncio.Semaphore(self._max_parallel_tool_calls)
 
+                    async def _run_one(
+                        req_rec: AgentToolRequestRecord,
+                        tc: ToolCallRequest,
+                        *,
+                        _sem: asyncio.Semaphore = sem,
+                    ) -> tuple[
+                        str,
+                        dict[str, Any] | None,
+                        str | None,
+                        str | None,
+                        AgentWaitingApproval | None,
+                    ]:
+                        async with _sem:
+                            t_timeout = self._remaining_timeout(
+                                now=self._clock.now(),
+                                effective_timeout=effective_timeout,
+                                wf_deadline=wf_deadline,
+                                op_deadline=op_deadline,
+                                session_deadline=session.deadline_at,
+                            )
+                            return await self._authorize_and_run_tool(
+                                step=step,
+                                ctx=ctx,
+                                tool_call=tc,
+                                logical_operation_id=req_rec.logical_operation_id,
+                                step_run_id=step_exec.step_run_id,
+                                max_result_bytes=limits.max_response_bytes,
+                                effective_timeout=t_timeout,
+                                now=self._clock.now(),
+                            )
+
+                    batch_results = await asyncio.gather(
+                        *[
+                            _run_one(req, tc)
+                            for req, tc in zip(pending_reqs, pending_tcs, strict=True)
+                        ]
+                    )
+                    # 3. Persist results and tool messages in exact original request order.
+                    for req_rec, (sig, rep_count), (
+                        t_status,
+                        t_result,
+                        t_err_code,
+                        t_err_msg,
+                        waiting,
+                    ) in zip(pending_reqs, sigs_and_counts, batch_results, strict=True):
+                        if waiting is not None:
+                            await self._agent_repo.update_tool_request(
+                                tool_request=req_rec,
+                                status="waiting_approval",
+                                approval_id=waiting.approval_id,
+                                tool_signature=sig,
+                                repeated_tool_count=rep_count,
+                                now=self._clock.now(),
+                            )
+                            await self._agent_repo.update_session_state(
+                                session_id=session.session_id,
+                                run_id=ctx.run_id,
+                                step_id=step.id,
+                                step_run_id=step_exec.step_run_id,
+                                correlation_id=ctx.run_context.correlation_id,
+                                status="waiting_approval",
+                                now=self._clock.now(),
+                            )
+                            return waiting
+                        await self._agent_repo.update_tool_request(
+                            tool_request=req_rec,
+                            status=t_status,
+                            result=t_result,
+                            error_code=t_err_code,
+                            error_message=t_err_msg,
+                            append_tool_message=True,
+                            tool_signature=sig,
+                            repeated_tool_count=rep_count,
+                            now=self._clock.now(),
+                        )
+                        self._fire_hook("after_tool_result")
+                    iteration += 1
+                    continue
+
+                for req_rec in pending_reqs:
                     # Repeated tool-call loop protection.
                     sig = compute_tool_call_signature(req_rec.tool_name, req_rec.arguments)
                     if sig == last_tool_sig:
