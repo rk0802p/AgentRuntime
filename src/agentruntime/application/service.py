@@ -29,7 +29,7 @@ from agentruntime.observability.inspection import (
 )
 from agentruntime.observability.instrumentation import RuntimeObservability
 from agentruntime.observability.metrics import PersistedMetricsSummary, compute_persisted_metrics
-from agentruntime.persistence.database import IntegrityReport, SQLiteDatabase
+from agentruntime.persistence.database import IntegrityReport, PruneReport, SQLiteDatabase
 from agentruntime.persistence.ownership import resolve_database_path
 from agentruntime.persistence.repositories import (
     PersistedApprovalRecord,
@@ -949,6 +949,18 @@ class ApplicationService:
     async def backup_database(self, destination: str | Path) -> Path:
         """Create a consistent online snapshot of the SQLite database."""
         return await self.persistence.db.backup_to(destination)
+
+    async def prune_terminal_runs(
+        self,
+        *,
+        older_than_days: int,
+        dry_run: bool = True,
+    ) -> PruneReport:
+        """Prune terminal runs older than ``older_than_days`` (dry-run by default)."""
+        return await self.persistence.db.prune_terminal_runs(
+            older_than_days=older_than_days,
+            dry_run=dry_run,
+        )
 
     def get_runtime_status(self) -> RuntimeStatusInfo:
         """Return diagnostic status of this application service."""

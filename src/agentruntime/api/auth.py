@@ -5,9 +5,11 @@ from __future__ import annotations
 import hmac
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from agentruntime.application.configuration import ApiRole, ApiTokenCredential, role_allows
 from agentruntime.exceptions import AgentRuntimeError
+from agentruntime.models.common import utc_now
 
 
 class ApiAuthError(AgentRuntimeError):
@@ -46,6 +48,7 @@ def authenticate_request(
     authorization_header: str | None,
     query_params: Sequence[str],
     credentials: Sequence[ApiTokenCredential],
+    now: datetime | None = None,
 ) -> AuthPrincipal:
     """Authenticate an HTTP request using constant-time bearer-token comparison.
 
@@ -84,6 +87,19 @@ def authenticate_request(
             "Invalid authentication credentials.",
             status_code=401,
             code="INVALID_CREDENTIALS",
+        )
+    if not matched.enabled:
+        raise ApiAuthError(
+            "Authentication credential has been disabled.",
+            status_code=401,
+            code="TOKEN_DISABLED",
+        )
+    current_time = now if now is not None else utc_now()
+    if matched.expires_at is not None and current_time >= matched.expires_at:
+        raise ApiAuthError(
+            "Authentication credential has expired.",
+            status_code=401,
+            code="TOKEN_EXPIRED",
         )
     return AuthPrincipal(
         actor_id=matched.actor_id,

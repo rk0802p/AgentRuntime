@@ -50,6 +50,47 @@ class EvaluationResult:
     allow_retry_with_approval: bool
 
 
+_PATH_ARGUMENT_KEYS: frozenset[str] = frozenset(
+    {
+        "path",
+        "file_path",
+        "destination",
+        "dest",
+        "target_path",
+        "source",
+        "source_path",
+        "src",
+        "target",
+        "filename",
+        "dir",
+        "directory",
+        "output_path",
+        "input_path",
+    }
+)
+
+
+def _iter_path_arguments(value: Any, *, depth: int = 0, max_depth: int = 16) -> list[str]:
+    """Collect string values bound to path-like keys, including nested mappings/lists."""
+    if depth > max_depth:
+        return []
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(key, str) and key.strip().lower() in _PATH_ARGUMENT_KEYS:
+                if isinstance(item, str):
+                    found.append(item)
+                elif isinstance(item, (list, tuple)):
+                    found.extend(x for x in item if isinstance(x, str))
+            if isinstance(item, (Mapping, list, tuple)):
+                found.extend(_iter_path_arguments(item, depth=depth + 1, max_depth=max_depth))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, (Mapping, list, tuple)):
+                found.extend(_iter_path_arguments(item, depth=depth + 1, max_depth=max_depth))
+    return found
+
+
 def _rule_matches(rule: PolicyRule, request: AuthorizationRequest) -> bool:
     if rule.handler_names and request.handler_name not in rule.handler_names:
         return False
@@ -76,14 +117,13 @@ def _rule_matches(rule: PolicyRule, request: AuthorizationRequest) -> bool:
         if arg_bytes > rule.max_argument_bytes:
             return False
     if rule.allowed_roots:
-        # If a rule specifies allowed_roots, any path-like argument must stay inside them.
+        # Any path-like argument (top-level or nested) must resolve inside allowed_roots.
         guard = FilesystemGuard(rule.allowed_roots, allow_write=True)
-        for path_key in ("path", "file_path", "destination", "dest", "target_path"):
-            if path_key in request.arguments and isinstance(request.arguments[path_key], str):
-                try:
-                    guard.resolve_and_validate(request.arguments[path_key], for_write=True)
-                except Exception:
-                    return False
+        for path_arg in _iter_path_arguments(request.arguments):
+            try:
+                guard.resolve_and_validate(path_arg, for_write=True)
+            except Exception:
+                return False
     return True
 
 

@@ -260,6 +260,87 @@ def _build_app() -> Any:
         else:
             typer.echo(f"Backed up {payload['source']} -> {payload['destination']} (ok=True)")
 
+    @db_app.command("restore")
+    def db_restore_cmd(
+        backup_file: Annotated[Path, typer.Argument(help="Source SQLite backup file path.")],
+        db: Annotated[Path, typer.Option("--db", help="Target SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        force: Annotated[
+            bool,
+            typer.Option("--force", help="Overwrite an existing target database."),
+        ] = False,
+        json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    ) -> None:
+        """Verify and atomically restore a SQLite backup file."""
+        from agentruntime.persistence.database import SQLiteDatabase
+
+        async def _op() -> dict[str, Any]:
+            restored = await SQLiteDatabase.restore_from(backup_file, db, force=force)
+            return {
+                "backup": str(backup_file.resolve()),
+                "database": str(restored),
+                "restored": True,
+            }
+
+        try:
+            payload = _run_async(_op())
+        except Exception as exc:
+            _exit_for_exception(exc, as_json=json_output)
+            return
+        if json_output:
+            emit_json(payload)
+        else:
+            typer.echo(f"Restored {payload['backup']} -> {payload['database']}")
+
+    @db_app.command("prune")
+    def db_prune_cmd(
+        older_than_days: Annotated[
+            int,
+            typer.Option("--older-than-days", min=0, help="Prune terminal runs older than N days."),
+        ] = 30,
+        apply: Annotated[
+            bool,
+            typer.Option("--apply", help="Actually delete eligible runs (default is dry-run)."),
+        ] = False,
+        db: Annotated[Path, typer.Option("--db", help="SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    ) -> None:
+        """Safely prune old terminal runs (dry-run by default)."""
+
+        async def _op() -> dict[str, Any]:
+            async with ApplicationService(
+                RuntimeConfiguration(database=db, read_only=not apply)
+            ) as svc:
+                report = await svc.prune_terminal_runs(
+                    older_than_days=older_than_days,
+                    dry_run=not apply,
+                )
+                return {
+                    "dry_run": report.dry_run,
+                    "cutoff_iso": report.cutoff_iso,
+                    "candidate_runs": len(report.candidate_run_ids),
+                    "deleted_runs": report.deleted_runs,
+                    "deleted_child_rows": report.deleted_child_rows,
+                }
+
+        try:
+            payload = _run_async(_op())
+        except Exception as exc:
+            _exit_for_exception(exc, as_json=json_output)
+            return
+        if json_output:
+            emit_json(payload)
+        else:
+            mode = "DRY RUN" if payload["dry_run"] else "APPLIED"
+            typer.echo(
+                f"Prune ({mode}): candidates={payload['candidate_runs']} "
+                f"deleted_runs={payload['deleted_runs']} "
+                f"deleted_child_rows={payload['deleted_child_rows']}"
+            )
+
     # ------------------------------------------------------------------
     # Workflows
     # ------------------------------------------------------------------

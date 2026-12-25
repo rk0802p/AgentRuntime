@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,8 @@ class ApiTokenCredential:
     role: ApiRole
     actor_id: str
     namespace: str = "default"
+    enabled: bool = True
+    expires_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.token or len(self.token) < 16:
@@ -52,11 +55,16 @@ class ApiTokenCredential:
             raise ValueError("actor_id must be non-empty.")
         if not self.namespace.strip():
             raise ValueError("namespace must be non-empty.")
+        if self.expires_at is not None and (
+            self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None
+        ):
+            raise ValueError("expires_at must be timezone-aware UTC datetime.")
 
     def __repr__(self) -> str:
         return (
             f"ApiTokenCredential(actor_id={self.actor_id!r}, "
-            f"role={self.role.value!r}, namespace={self.namespace!r}, token='***')"
+            f"role={self.role.value!r}, namespace={self.namespace!r}, "
+            f"enabled={self.enabled!r}, token='***')"
         )
 
 
