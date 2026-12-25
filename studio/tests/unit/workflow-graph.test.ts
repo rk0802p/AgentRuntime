@@ -158,4 +158,32 @@ describe("buildWorkflowGraph & computeLayeredLayout", () => {
     expect(overlaid[1]?.data.isSelected).toBe(true);
     expect(overlaid[0]?.data.isSelected).toBe(false);
   });
+
+  it("marks conditional branch edges and ALL_SETTLED join nodes", () => {
+    const graph = buildWorkflowGraph(
+      makeWorkflow([
+        makeStep({ id: "decide", outputs: ["route"] }),
+        makeStep({
+          id: "fast",
+          depends_on: [
+            {
+              step_id: "decide",
+              required_output: null,
+              when: { output_key: "route", operator: "eq", value: "fast" },
+            },
+          ],
+        }),
+        makeStep({
+          id: "join",
+          join_policy: "all_settled",
+          depends_on: [{ step_id: "fast", required_output: null }],
+        }),
+      ]),
+    );
+    const condEdge = graph.dependencyEdges.find((e) => e.id === "dep:decide->fast");
+    expect(condEdge?.isConditional).toBe(true);
+    expect(condEdge?.label).toBe('when route eq "fast"');
+    const joinNode = graph.nodes.find((n) => n.id === "join");
+    expect(joinNode?.data.isAllSettledJoin).toBe(true);
+  });
 });

@@ -241,9 +241,7 @@ export function WorkflowDagCanvas({
               }`}
             >
               <span>{stepId}</span>
-              {meta ? (
-                <span className="font-sans text-[10px] opacity-80">· {meta.label}</span>
-              ) : null}
+              {meta ? <span className="font-sans text-[10px]">· {meta.label}</span> : null}
             </button>
           );
         })}

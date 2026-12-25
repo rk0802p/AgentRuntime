@@ -1103,9 +1103,12 @@ def _build_app() -> Any:
         ),
         port: Annotated[int, typer.Option("--port", help="Bind port.")] = 8000,
         dist_dir: Annotated[
-            Path,
-            typer.Option("--dist-dir", help="Path to built Studio dist directory."),
-        ] = Path("studio") / "dist",
+            Path | None,
+            typer.Option(
+                "--dist-dir",
+                help="Path to built Studio dist directory (auto-detects optional package).",
+            ),
+        ] = None,
     ) -> None:
         """Serve the REST API and prebuilt Studio SPA from one local origin."""
         try:
@@ -1119,11 +1122,26 @@ def _build_app() -> Any:
             )
             raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE)) from None
 
-        if not dist_dir.is_dir() or not (dist_dir / "index.html").is_file():
+        resolved_dist_dir = dist_dir
+        if resolved_dist_dir is None:
+            try:
+                import importlib
+
+                studio_pkg = importlib.import_module("agentruntime_studio")
+                pkg_dist = studio_pkg.get_dist_dir()
+                if isinstance(pkg_dist, Path) and pkg_dist.is_dir():
+                    resolved_dist_dir = pkg_dist
+            except ImportError:
+                resolved_dist_dir = None
+        if resolved_dist_dir is None:
+            resolved_dist_dir = Path("studio") / "dist"
+
+        if not resolved_dist_dir.is_dir() or not (resolved_dist_dir / "index.html").is_file():
             emit_error(
                 "STUDIO_DIST_MISSING",
-                f"Prebuilt Studio assets not found at '{dist_dir}'. "
-                "Build them with 'cd studio && npm run build' or pass --dist-dir.",
+                f"Prebuilt Studio assets not found at '{resolved_dist_dir}'. "
+                "Install the optional agentruntime-studio wheel, build with "
+                "'cd studio && npm run build', or pass --dist-dir.",
             )
             raise typer.Exit(code=int(ExitCode.NOT_FOUND))
 
@@ -1142,7 +1160,7 @@ def _build_app() -> Any:
             svc,
             api_config=api_cfg,
             manage_service_lifecycle=True,
-            studio_dist_dir=dist_dir,
+            studio_dist_dir=resolved_dist_dir,
         )
         uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
 
