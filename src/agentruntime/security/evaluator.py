@@ -50,6 +50,55 @@ class EvaluationResult:
     allow_retry_with_approval: bool
 
 
+_PATH_ARGUMENT_KEYS: frozenset[str] = frozenset(
+    {
+        "path",
+        "file_path",
+        "destination",
+        "dest",
+        "target_path",
+        "source",
+        "source_path",
+        "src",
+        "target",
+        "filename",
+        "dir",
+        "directory",
+        "output_path",
+        "input_path",
+    }
+)
+
+
+class _PathInspectionDepthError(Exception):
+    """Raised when argument nesting exceeds safe ``allowed_roots`` inspection depth."""
+
+
+def _iter_path_arguments(value: Any, *, depth: int = 0, max_depth: int = 16) -> list[str]:
+    """Collect string values bound to path-like keys, including nested mappings/lists.
+
+    Raises ``_PathInspectionDepthError`` if nesting exceeds ``max_depth`` so
+    ``allowed_roots`` checks fail closed instead of silently skipping deep paths.
+    """
+    if depth > max_depth:
+        raise _PathInspectionDepthError(f"Argument nesting depth exceeded max_depth={max_depth}.")
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(key, str) and key.strip().lower() in _PATH_ARGUMENT_KEYS:
+                if isinstance(item, str):
+                    found.append(item)
+                elif isinstance(item, (list, tuple)):
+                    found.extend(x for x in item if isinstance(x, str))
+            if isinstance(item, (Mapping, list, tuple)):
+                found.extend(_iter_path_arguments(item, depth=depth + 1, max_depth=max_depth))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, (Mapping, list, tuple)):
+                found.extend(_iter_path_arguments(item, depth=depth + 1, max_depth=max_depth))
+    return found
+
+
 def _rule_matches(rule: PolicyRule, request: AuthorizationRequest) -> bool:
     if rule.handler_names and request.handler_name not in rule.handler_names:
         return False
@@ -76,14 +125,16 @@ def _rule_matches(rule: PolicyRule, request: AuthorizationRequest) -> bool:
         if arg_bytes > rule.max_argument_bytes:
             return False
     if rule.allowed_roots:
-        # If a rule specifies allowed_roots, any path-like argument must stay inside them.
+        # Any path-like argument (top-level or nested) must resolve inside allowed_roots.
+        # _PathInspectionDepthError propagates out of _rule_matches so evaluate() fails
+        # closed instead of silently skipping a DENY/REQUIRE_APPROVAL rule.
+        path_args = _iter_path_arguments(request.arguments)
         guard = FilesystemGuard(rule.allowed_roots, allow_write=True)
-        for path_key in ("path", "file_path", "destination", "dest", "target_path"):
-            if path_key in request.arguments and isinstance(request.arguments[path_key], str):
-                try:
-                    guard.resolve_and_validate(request.arguments[path_key], for_write=True)
-                except Exception:
-                    return False
+        for path_arg in path_args:
+            try:
+                guard.resolve_and_validate(path_arg, for_write=True)
+            except Exception:
+                return False
     return True
 
 
@@ -167,15 +218,28 @@ class PolicyEvaluator:
         approval_match: PolicyRule | None = None
         allow_match: PolicyRule | None = None
 
-        for rule in self.policy.rules:
-            if not _rule_matches(rule, request):
-                continue
-            if rule.effect is PolicyDecision.DENY and deny_match is None:
-                deny_match = rule
-            elif rule.effect is PolicyDecision.REQUIRE_APPROVAL and approval_match is None:
-                approval_match = rule
-            elif rule.effect is PolicyDecision.ALLOW and allow_match is None:
-                allow_match = rule
+        try:
+            for rule in self.policy.rules:
+                if not _rule_matches(rule, request):
+                    continue
+                if rule.effect is PolicyDecision.DENY and deny_match is None:
+                    deny_match = rule
+                elif rule.effect is PolicyDecision.REQUIRE_APPROVAL and approval_match is None:
+                    approval_match = rule
+                elif rule.effect is PolicyDecision.ALLOW and allow_match is None:
+                    allow_match = rule
+        except _PathInspectionDepthError as exc:
+            return EvaluationResult(
+                decision=PolicyDecision.DENY,
+                rule_id="global.path_inspection_depth",
+                reason=f"Arguments could not be safely inspected for allowed_roots: {exc}",
+                policy_id=self.policy.policy_id,
+                policy_version=self._version_key,
+                policy_hash=self._policy_hash,
+                approval_ttl_seconds=base_ttl,
+                max_result_bytes=base_max_result,
+                allow_retry_with_approval=False,
+            )
 
         # 3. Explicit DENY wins over everything.
         if deny_match is not None:

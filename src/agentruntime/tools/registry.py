@@ -47,7 +47,11 @@ class RegisteredFunction:
 
 @dataclass(frozen=True)
 class RegisteredTool:
-    """Metadata and callable for a trusted local tool handler."""
+    """Metadata and callable for a trusted local tool handler.
+
+    ``parallel_safe`` must be explicitly opted in by trusted runtime registration;
+    ``READ_ONLY`` classification or tool names never imply safe parallel execution.
+    """
 
     name: str
     handler: HandlerCallable
@@ -58,6 +62,11 @@ class RegisteredTool:
     input_model: type[BaseModel] | None = None
     output_model: type[BaseModel] | None = None
     idempotency_param_name: str | None = None
+    parallel_safe: bool = False
+    thread_safe: bool = False
+    resource_keys: tuple[str, ...] = ()
+    concurrency_group: str | None = None
+    max_concurrency: int | None = None
 
 
 def _is_async_handler(handler: HandlerCallable) -> bool:
@@ -217,6 +226,11 @@ class ToolRegistry:
         input_model: type[BaseModel] | None = None,
         output_model: type[BaseModel] | None = None,
         idempotency_param_name: str | None = None,
+        parallel_safe: bool = False,
+        thread_safe: bool | None = None,
+        resource_keys: tuple[str, ...] = (),
+        concurrency_group: str | None = None,
+        max_concurrency: int | None = None,
     ) -> RegisteredTool:
         """Register a local tool handler under a unique name."""
         if name in self._entries:
@@ -225,16 +239,25 @@ class ToolRegistry:
                 code="DUPLICATE_TOOL",
                 details={"tool": name},
             )
+        if max_concurrency is not None and max_concurrency < 1:
+            raise ValueError("max_concurrency must be >= 1 when set.")
+        is_async = _is_async_handler(handler)
+        resolved_thread_safe = is_async if thread_safe is None else thread_safe
         entry = RegisteredTool(
             name=name,
             handler=handler,
             side_effect=side_effect,
-            is_async=_is_async_handler(handler),
+            is_async=is_async,
             version=version,
             description=description,
             input_model=input_model,
             output_model=output_model,
             idempotency_param_name=idempotency_param_name,
+            parallel_safe=parallel_safe,
+            thread_safe=resolved_thread_safe,
+            resource_keys=tuple(resource_keys),
+            concurrency_group=concurrency_group,
+            max_concurrency=max_concurrency,
         )
         self._entries[name] = entry
         return entry

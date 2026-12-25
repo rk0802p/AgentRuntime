@@ -106,6 +106,7 @@ class InMemoryRunContext:
         self.outputs: dict[str, Mapping[str, Any]] = {}
         self.errors: list[StepErrorRecord] = []
         self.skipped_reasons: dict[str, str] = {}
+        self.skipped_causes: dict[str, str] = {}
         self.active_concurrency = 0
         self.max_observed_concurrency = 0
         self.step_operation_deadlines: dict[str, UtcDatetime | None] = {}
@@ -547,6 +548,7 @@ class InMemoryRunContext:
         step_id: str,
         *,
         reason: str,
+        skip_cause: str = "dependency_blocked",
         committed_event: ExecutionEvent | None = None,
     ) -> None:
         now = committed_event.timestamp if committed_event is not None else utc_now()
@@ -556,13 +558,14 @@ class InMemoryRunContext:
             update={"status": new_status, "updated_at": now}
         )
         self.skipped_reasons[step_id] = reason
+        self.skipped_causes[step_id] = skip_cause
         if committed_event is not None:
             self.record_committed_event(committed_event)
         else:
             self.emit_event(
                 EventType.STEP_SKIPPED,
                 step_id=step_id,
-                payload={"reason": reason},
+                payload={"reason": reason, "skip_cause": skip_cause},
             )
 
     def get_output_copy(self, step_id: str) -> dict[str, Any]:

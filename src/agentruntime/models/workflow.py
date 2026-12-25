@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Self
 
-from pydantic import Field, field_serializer, field_validator, model_validator
+from pydantic import Field, field_serializer, field_validator, model_serializer, model_validator
 
 from agentruntime.exceptions import WorkflowValidationError
 from agentruntime.models.common import (
@@ -82,11 +82,77 @@ class ExecutionBudget(FrozenContract):
     max_tool_output_bytes: int = Field(default=65_536, ge=1, le=10_485_760)
 
 
+class ConditionOperator(StrEnum):
+    """Supported deterministic branch-condition operators (no dynamic eval)."""
+
+    EQ = "eq"
+    NEQ = "neq"
+    IN = "in"
+    TRUTHY = "truthy"
+    FALSY = "falsy"
+
+
+class JoinPolicy(StrEnum):
+    """Explicit fan-in dependency contract for steps with multiple upstream dependencies."""
+
+    ALL_SUCCEEDED = "all_succeeded"
+    ALL_SETTLED = "all_settled"
+
+
+class BranchCondition(FrozenContract):
+    """Typed, canonical-JSON-validated predicate evaluated against an upstream step output."""
+
+    output_key: OutputKey
+    operator: ConditionOperator = ConditionOperator.EQ
+    value: Any = None
+
+    @field_validator("value", mode="after")
+    @classmethod
+    def _value_must_be_canonical_json(cls, value: Any) -> Any:
+        canonical_json(value)
+        return deep_freeze(value)
+
+    @field_serializer("value")
+    def _serialize_value(self, value: Any) -> Any:
+        return deep_thaw(value)
+
+    @model_validator(mode="after")
+    def _validate_operator_value(self) -> Self:
+        if self.operator is ConditionOperator.IN and not isinstance(self.value, (list, tuple)):
+            raise ValueError("BranchCondition operator 'in' requires 'value' to be a list.")
+        return self
+
+    def evaluate(self, upstream_outputs: Mapping[str, Any]) -> bool:
+        """Deterministically evaluate this predicate against ``upstream_outputs``."""
+        if self.output_key not in upstream_outputs:
+            return False
+        actual = upstream_outputs[self.output_key]
+        if self.operator is ConditionOperator.TRUTHY:
+            return bool(actual)
+        if self.operator is ConditionOperator.FALSY:
+            return not bool(actual)
+        actual_canonical = canonical_json(actual)
+        if self.operator is ConditionOperator.EQ:
+            return actual_canonical == canonical_json(deep_thaw(self.value))
+        if self.operator is ConditionOperator.NEQ:
+            return actual_canonical != canonical_json(deep_thaw(self.value))
+        # ConditionOperator.IN
+        return any(actual_canonical == canonical_json(deep_thaw(item)) for item in self.value)
+
+
 class StepDependency(FrozenContract):
     """Explicit dependency edge pointing to an upstream step."""
 
     step_id: StepId
     required_output: OutputKey | None = None
+    when: BranchCondition | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_omitting_none_when(self, handler: Any) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("when") is None:
+            data.pop("when", None)
+        return data
 
 
 class OutputRef(FrozenContract):
@@ -118,9 +184,17 @@ class StepDefinition(FrozenContract):
     inputs: Mapping[str, Any] = Field(default_factory=dict, validate_default=True)
     input_refs: Mapping[str, OutputRef] = Field(default_factory=dict, validate_default=True)
     outputs: tuple[OutputKey, ...] = ()
+    join_policy: JoinPolicy = JoinPolicy.ALL_SUCCEEDED
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=86400.0)
     approval: ApprovalRequirement = ApprovalRequirement.NONE
+
+    @model_serializer(mode="wrap")
+    def _serialize_omitting_default_join_policy(self, handler: Any) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("join_policy") == JoinPolicy.ALL_SUCCEEDED.value:
+            data.pop("join_policy", None)
+        return data
 
     @field_validator("inputs", mode="after")
     @classmethod

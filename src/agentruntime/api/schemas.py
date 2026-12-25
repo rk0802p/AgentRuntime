@@ -50,6 +50,12 @@ class RuntimeStatusResponse(BaseModel):
     dependencies: dict[str, bool]
 
 
+class DatabaseIntegrityResponse(BaseModel):
+    ok: bool
+    integrity_messages: list[str]
+    foreign_key_violations: list[dict[str, str | int]]
+
+
 class WorkflowRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -98,7 +104,7 @@ class RunSubmitRequest(BaseModel):
         default=False,
         description=(
             "When false (default), durably persists the run and returns 202 Accepted. "
-            "When true, executes synchronously within the single active runtime slot."
+            "When true, executes within the bounded max_active_runs engine pool."
         ),
     )
 

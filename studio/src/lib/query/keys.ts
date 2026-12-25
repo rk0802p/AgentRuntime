@@ -8,6 +8,7 @@ export interface RunListKeyParams {
 export interface WorkflowListKeyParams {
   limit: number;
   offset: number;
+  search?: string | null;
 }
 
 export interface EventListKeyParams {

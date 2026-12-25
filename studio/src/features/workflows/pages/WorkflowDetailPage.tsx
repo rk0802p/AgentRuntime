@@ -34,7 +34,9 @@ function WorkflowDetailContent() {
 
   const matchingVersionRuns = useMemo(() => {
     if (!workflow || !runsQuery.data) return [];
-    return runsQuery.data.filter((r) => r.workflow_version_id === workflow.workflow_version_id);
+    return runsQuery.data.items.filter(
+      (r) => r.workflow_version_id === workflow.workflow_version_id,
+    );
   }, [runsQuery.data, workflow]);
 
   const selectedStep = useMemo(() => {

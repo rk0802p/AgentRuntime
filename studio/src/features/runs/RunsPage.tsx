@@ -32,7 +32,8 @@ function RunsContent() {
     pollIfActive: true,
   });
 
-  const runs = query.data ?? [];
+  const runs = query.data?.items ?? [];
+  const totalCount = query.data?.totalCount ?? null;
   const hasFilters = Boolean(statusFilter || appliedWorkflowFilter);
 
   function applyWorkflowFilter() {
@@ -212,6 +213,7 @@ function RunsContent() {
             offset={offset}
             limit={limit}
             itemCount={runs.length}
+            totalCount={totalCount}
             onChangeOffset={setOffset}
             disabled={query.isFetching}
           />

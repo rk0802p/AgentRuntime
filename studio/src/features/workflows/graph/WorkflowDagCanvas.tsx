@@ -103,11 +103,25 @@ export function WorkflowDagCanvas({
       source: edge.source,
       target: edge.target,
       type: "smoothstep",
-      markerEnd: { type: MarkerType.ArrowClosed, color: "#6b7280", width: 16, height: 16 },
-      style: { stroke: "#6b7280", strokeWidth: 1.5 },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: edge.isConditional ? "#d97706" : "#6b7280",
+        width: 16,
+        height: 16,
+      },
+      style: edge.isConditional
+        ? { stroke: "#d97706", strokeWidth: 1.75, strokeDasharray: "6 3" }
+        : { stroke: "#6b7280", strokeWidth: 1.5 },
       label: edge.label,
-      labelStyle: { fontSize: 10, fill: "#4b5563", fontFamily: "var(--font-mono)" },
-      labelBgStyle: { fill: "#ffffff", fillOpacity: 0.9 },
+      labelStyle: {
+        fontSize: 10,
+        fill: edge.isConditional ? "#92400e" : "#4b5563",
+        fontFamily: "var(--font-mono)",
+      },
+      labelBgStyle: {
+        fill: edge.isConditional ? "#fffbeb" : "#ffffff",
+        fillOpacity: 0.94,
+      },
     }));
 
     if (!showDataRefs) {
@@ -227,9 +241,7 @@ export function WorkflowDagCanvas({
               }`}
             >
               <span>{stepId}</span>
-              {meta ? (
-                <span className="font-sans text-[10px] opacity-80">· {meta.label}</span>
-              ) : null}
+              {meta ? <span className="font-sans text-[10px]">· {meta.label}</span> : null}
             </button>
           );
         })}

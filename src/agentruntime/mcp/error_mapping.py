@@ -38,6 +38,17 @@ def classify_mcp_exception(
     if isinstance(exc, MCPError):
         return exc
 
+    # Unwrap ExceptionGroup emitted by anyio TaskGroup inside streamable_http_client.
+    if isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        inner = exc.exceptions[0]
+        if isinstance(inner, Exception):
+            return classify_mcp_exception(
+                inner,
+                server_id=server_id,
+                operation=operation,
+                post_dispatch=post_dispatch,
+            )
+
     exc_type = type(exc).__name__
     msg = str(exc) or exc_type
     base_details: dict[str, Any] = {
@@ -45,6 +56,61 @@ def classify_mcp_exception(
         "operation": operation,
         "exception_type": exc_type,
     }
+
+    if exc_type == "HTTPStatusError":
+        resp = getattr(exc, "response", None)
+        status_code = getattr(resp, "status_code", None)
+        if status_code == 401:
+            return MCPError(
+                f"MCP server '{server_id}' rejected authentication (HTTP 401).",
+                code="MCP_AUTH_FAILED",
+                category=ErrorCategory.AUTHENTICATION_FAILURE,
+                retryable=False,
+                outcome_ambiguous=False,
+                details={**base_details, "status_code": 401},
+            )
+        if status_code == 403:
+            return MCPError(
+                f"MCP server '{server_id}' denied authorization (HTTP 403).",
+                code="MCP_FORBIDDEN",
+                category=ErrorCategory.PERMISSION_DENIED,
+                retryable=False,
+                outcome_ambiguous=False,
+                details={**base_details, "status_code": 403},
+            )
+        return MCPError(
+            f"MCP HTTP error on server '{server_id}' during {operation}: HTTP {status_code}",
+            code="MCP_HTTP_ERROR",
+            category=ErrorCategory.TEMPORARY_SERVICE
+            if isinstance(status_code, int) and status_code >= 500
+            else ErrorCategory.TRANSIENT_TRANSPORT,
+            retryable=not post_dispatch and isinstance(status_code, int) and status_code >= 500,
+            outcome_ambiguous=post_dispatch,
+            details={**base_details, "status_code": status_code},
+        )
+
+    if exc_type in {
+        "StreamableHTTPError",
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "RemoteProtocolError",
+    }:
+        is_timeout = "Timeout" in exc_type
+        return MCPError(
+            f"MCP HTTP transport failure on server '{server_id}' during {operation}: {msg}",
+            code="MCP_REQUEST_TIMEOUT"
+            if (is_timeout and post_dispatch)
+            else ("MCP_CONNECT_TIMEOUT" if is_timeout else "MCP_HTTP_ERROR"),
+            category=ErrorCategory.ATTEMPT_TIMEOUT
+            if is_timeout
+            else ErrorCategory.TRANSIENT_TRANSPORT,
+            retryable=not post_dispatch,
+            outcome_ambiguous=post_dispatch,
+            details=base_details,
+        )
 
     if isinstance(exc, TimeoutError) or exc_type == "RequestTimeoutError":
         return MCPError(

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from agentruntime import __version__
 from agentruntime.api.auth import ApiAuthError, AuthPrincipal, authenticate_request
@@ -22,6 +23,7 @@ from agentruntime.api.schemas import (
     AuthMeResponse,
     CancelRunRequest,
     CancelRunResponse,
+    DatabaseIntegrityResponse,
     EventItemResponse,
     EventPageResponse,
     HealthResponse,
@@ -48,6 +50,7 @@ from agentruntime.models.approval import ApprovalStatus
 from agentruntime.models.execution import RunStatus
 from agentruntime.models.workflow import WorkflowDefinition
 from agentruntime.replay.models import ReplayMode
+from agentruntime.security.filesystem import FilesystemGuard
 
 
 def _request_id(request: Request) -> str:
@@ -95,6 +98,7 @@ def create_app(
     *,
     api_config: ApiConfiguration | None = None,
     manage_service_lifecycle: bool = True,
+    studio_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Create a FastAPI app backed by a single shared ``ApplicationService``."""
     cfg = api_config if api_config is not None else ApiConfiguration()
@@ -127,6 +131,7 @@ def create_app(
             allow_credentials=False,
             allow_methods=["GET", "POST"],
             allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+            expose_headers=["X-Total-Count", "X-Request-ID"],
         )
 
     @app.middleware("http")
@@ -137,7 +142,7 @@ def create_app(
         req_id = request.headers.get("x-request-id") or f"req_{uuid4().hex[:12]}"
         request.state.request_id = req_id
 
-        # Enforce actual body byte limit (do not trust Content-Length alone).
+        # Enforce actual body byte limit incrementally (do not buffer unbounded chunked bodies).
         if request.method in {"POST", "PUT", "PATCH"}:
             declared = request.headers.get("content-length")
             if declared is not None:
@@ -160,19 +165,29 @@ def create_app(
                             req_id,
                         ),
                     )
-            body = await request.body()
-            if len(body) > cfg.max_request_bytes:
-                return JSONResponse(
-                    status_code=413,
-                    content=error_envelope(
-                        "PAYLOAD_TOO_LARGE",
-                        f"Request body exceeds {cfg.max_request_bytes} bytes.",
-                        req_id,
-                    ),
-                )
+            chunks: list[bytes] = []
+            total_bytes = 0
+            async for chunk in request.stream():
+                total_bytes += len(chunk)
+                if total_bytes > cfg.max_request_bytes:
+                    return JSONResponse(
+                        status_code=413,
+                        content=error_envelope(
+                            "PAYLOAD_TOO_LARGE",
+                            f"Request body exceeds {cfg.max_request_bytes} bytes.",
+                            req_id,
+                        ),
+                    )
+                chunks.append(chunk)
+            # Cache bounded body so downstream FastAPI/Starlette handlers can read it once.
+            request._body = b"".join(chunks)
 
         response = await call_next(request)
         response.headers["X-Request-ID"] = req_id
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     @app.exception_handler(AgentRuntimeError)
@@ -281,6 +296,30 @@ def create_app(
             },
         )
 
+    @app.get(
+        "/api/v1/runtime/db-check",
+        response_model=DatabaseIntegrityResponse,
+        tags=["runtime"],
+    )
+    async def runtime_db_check(
+        _principal: AuthPrincipal = Depends(require_operator),
+    ) -> DatabaseIntegrityResponse:
+        """Run read-only SQLite structural and foreign-key integrity checks (operator only)."""
+        report = await service.check_database_integrity()
+        return DatabaseIntegrityResponse(
+            ok=report.ok,
+            integrity_messages=list(report.integrity_messages),
+            foreign_key_violations=[
+                {
+                    "table": table,
+                    "rowid": rowid,
+                    "parent": parent,
+                    "fkid": fkid,
+                }
+                for table, rowid, parent, fkid in report.foreign_key_violations
+            ],
+        )
+
     # ------------------------------------------------------------------
     # Workflows
     # ------------------------------------------------------------------
@@ -291,11 +330,15 @@ def create_app(
         tags=["workflows"],
     )
     async def list_workflows(
+        response: Response,
+        search: str | None = Query(default=None, max_length=128),
         limit: int = Query(default=50, ge=1, le=cfg.max_page_size),
         offset: int = Query(default=0, ge=0),
         _principal: AuthPrincipal = Depends(require_reader),
     ) -> list[WorkflowSummaryResponse]:
-        items = await service.list_workflows(limit=limit, offset=offset)
+        total = await service.count_workflows(search=search)
+        items = await service.list_workflows(search=search, limit=limit, offset=offset)
+        response.headers["X-Total-Count"] = str(total)
         return [
             WorkflowSummaryResponse(
                 workflow_version_id=w.workflow_version_id,
@@ -431,6 +474,7 @@ def create_app(
 
     @app.get("/api/v1/runs", response_model=list[RunListItemResponse], tags=["runs"])
     async def list_runs(
+        response: Response,
         status: str | None = Query(default=None),
         workflow_name: str | None = Query(default=None, max_length=128),
         limit: int = Query(default=50, ge=1, le=cfg.max_page_size),
@@ -446,12 +490,14 @@ def create_app(
                     f"Unknown run status filter '{status}'.",
                     code="INVALID_STATUS_FILTER",
                 ) from exc
+        total = await service.count_runs(status=status_enum, workflow_name=workflow_name)
         items = await service.list_runs(
             status=status_enum,
             workflow_name=workflow_name,
             limit=limit,
             offset=offset,
         )
+        response.headers["X-Total-Count"] = str(total)
         return [
             RunListItemResponse(
                 run_id=r.run_id,
@@ -643,6 +689,28 @@ def create_app(
     ) -> dict[str, Any]:
         return await service.get_run_trace(run_id)
 
+    @app.get("/api/v1/runs/{run_id}/spans", tags=["observability"])
+    async def list_run_spans(
+        run_id: str,
+        response: Response,
+        step_id: str | None = Query(default=None, max_length=128),
+        name: str | None = Query(default=None, max_length=128),
+        status: str | None = Query(default=None, max_length=64),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=cfg.max_page_size),
+        _principal: AuthPrincipal = Depends(require_reader),
+    ) -> dict[str, Any]:
+        payload = await service.list_run_spans(
+            run_id,
+            step_id=step_id,
+            name=name,
+            status=status,
+            offset=offset,
+            limit=limit,
+        )
+        response.headers["X-Total-Count"] = str(payload["total_matching"])
+        return payload
+
     @app.get("/api/v1/runs/{run_id}/metrics", tags=["observability"])
     async def get_run_metrics(
         run_id: str,
@@ -697,6 +765,7 @@ def create_app(
         tags=["approvals"],
     )
     async def list_approvals(
+        response: Response,
         run_id: str | None = Query(default=None, max_length=128),
         status: str | None = Query(default="requested"),
         limit: int = Query(default=100, ge=1, le=cfg.max_page_size),
@@ -704,7 +773,9 @@ def create_app(
         _principal: AuthPrincipal = Depends(require_reader),
     ) -> list[ApprovalSummaryResponse]:
         if status is None or status == "requested":
+            total = await service.count_approvals(run_id=run_id, status=ApprovalStatus.REQUESTED)
             items = await service.list_pending_approvals(run_id=run_id)
+            response.headers["X-Total-Count"] = str(total)
             return [_approval_to_response(rec) for rec in items[offset : offset + limit]]
         status_enum: ApprovalStatus | None = None
         if status != "all":
@@ -715,12 +786,14 @@ def create_app(
                     f"Unknown approval status filter '{status}'.",
                     code="INVALID_APPROVAL_STATUS_FILTER",
                 ) from exc
+        total = await service.count_approvals(run_id=run_id, status=status_enum)
         items = await service.list_approvals(
             run_id=run_id,
             status=status_enum,
             limit=limit,
             offset=offset,
         )
+        response.headers["X-Total-Count"] = str(total)
         return [_approval_to_response(rec) for rec in items]
 
     @app.get(
@@ -779,5 +852,56 @@ def create_app(
             )
             for t in service.list_tools()
         ]
+
+    if studio_dist_dir is not None:
+        resolved_root = studio_dist_dir.resolve()
+        index_html = resolved_root / "index.html"
+        if not resolved_root.is_dir() or not index_html.is_file():
+            raise ValueError(
+                f"studio_dist_dir '{studio_dist_dir}' must be a directory containing index.html."
+            )
+        static_guard = FilesystemGuard((str(resolved_root),), allow_write=False)
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_studio(full_path: str, request: Request) -> Response:
+            # Never shadow unknown API paths with the SPA HTML shell.
+            if full_path == "api" or full_path.startswith("api/"):
+                return JSONResponse(
+                    status_code=404,
+                    content=error_envelope(
+                        code="NOT_FOUND",
+                        message="API endpoint not found.",
+                        request_id=_request_id(request),
+                    ),
+                )
+            if not full_path:
+                return FileResponse(index_html)
+            try:
+                candidate = static_guard.resolve_and_validate(
+                    str(resolved_root / full_path),
+                    for_write=False,
+                )
+            except Exception:
+                return JSONResponse(
+                    status_code=404,
+                    content=error_envelope(
+                        code="NOT_FOUND",
+                        message="Static asset not found.",
+                        request_id=_request_id(request),
+                    ),
+                )
+            if candidate.is_file():
+                return FileResponse(candidate)
+            # Only extensionless paths fall back to SPA index.html.
+            if "." not in Path(full_path).name:
+                return FileResponse(index_html)
+            return JSONResponse(
+                status_code=404,
+                content=error_envelope(
+                    code="NOT_FOUND",
+                    message="Static asset not found.",
+                    request_id=_request_id(request),
+                ),
+            )
 
     return app

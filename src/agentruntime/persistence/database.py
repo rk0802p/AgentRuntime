@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 import aiosqlite
 
-from agentruntime.exceptions import PersistenceError
+from agentruntime.exceptions import DatabaseOwnershipError, PersistenceError
+from agentruntime.models.common import utc_now
 from agentruntime.persistence.migrations import MIGRATIONS, Migration, apply_migrations
 from agentruntime.persistence.ownership import DatabaseOwnerLock, resolve_database_path
 
@@ -47,6 +51,17 @@ class IntegrityReport:
     ok: bool
     integrity_messages: tuple[str, ...]
     foreign_key_violations: tuple[tuple[str, int, str, int], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PruneReport:
+    """Result of pruning old terminal runs while preserving active/paused history."""
+
+    dry_run: bool
+    cutoff_iso: str
+    candidate_run_ids: tuple[str, ...]
+    deleted_runs: int
+    deleted_child_rows: int
 
 
 class SQLiteDatabase:
@@ -188,6 +203,221 @@ class SQLiteDatabase:
             ok=ok,
             integrity_messages=messages,
             foreign_key_violations=fk_violations,
+        )
+
+    async def backup_to(self, destination: str | Path) -> Path:
+        """Create a consistent atomic snapshot using SQLite's online backup API.
+
+        Writes to a temporary sibling file and atomically replaces ``destination``
+        only after the backup and ``PRAGMA integrity_check`` succeed.
+        """
+        dest_path = resolve_database_path(destination)
+        if dest_path == self.db_path:
+            raise PersistenceError(
+                "Backup destination must be different from the source database path.",
+                code="BACKUP_SAME_PATH",
+                details={"database": str(self.db_path)},
+            )
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.with_name(f".{dest_path.name}.tmp-{uuid4().hex[:12]}")
+        source = self.connection
+        target: aiosqlite.Connection | None = None
+        try:
+            async with self._tx_lock:
+                target = await aiosqlite.connect(str(tmp_path), isolation_level=None)
+                await source.backup(target)
+                cur = await target.execute("PRAGMA integrity_check")
+                rows = await cur.fetchall()
+                await cur.close()
+                messages = tuple(str(row[0]) for row in rows)
+                if messages != ("ok",):
+                    raise PersistenceError(
+                        f"Backup failed integrity verification: {messages}",
+                        code="BACKUP_INTEGRITY_FAILED",
+                    )
+                await target.close()
+                target = None
+            os.replace(tmp_path, dest_path)
+            return dest_path
+        except PersistenceError:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise PersistenceError(
+                f"Failed to back up database to '{dest_path}': {exc}",
+                code="BACKUP_FAILED",
+                details={"destination": str(dest_path)},
+            ) from exc
+        finally:
+            if target is not None:
+                with suppress(Exception):
+                    await target.close()
+
+    @classmethod
+    async def restore_from(
+        cls,
+        backup_path: str | Path,
+        target_path: str | Path,
+        *,
+        force: bool = False,
+    ) -> Path:
+        """Restore a verified SQLite backup into ``target_path`` atomically.
+
+        Acquires ``DatabaseOwnerLock`` on ``target_path`` so a live executor's
+        database can never be overwritten. Refuses to overwrite an existing
+        database unless ``force=True``.
+        """
+        src = resolve_database_path(backup_path)
+        dst = resolve_database_path(target_path)
+        if not src.exists():
+            raise PersistenceError(
+                f"Backup file does not exist: '{src}'.",
+                code="BACKUP_NOT_FOUND",
+                details={"backup_path": str(src)},
+            )
+        if src == dst:
+            raise PersistenceError(
+                "Restore destination must be different from the backup file.",
+                code="RESTORE_SAME_PATH",
+                details={"backup_path": str(src)},
+            )
+
+        # Verify backup integrity before acquiring target lock or writing anything.
+        try:
+            async with cls(src, read_only=True) as backup_db:
+                report = await backup_db.verify_integrity()
+                if not report.ok:
+                    raise PersistenceError(
+                        f"Backup failed integrity verification: {report.integrity_messages}",
+                        code="BACKUP_INTEGRITY_FAILED",
+                        details={"fk_violations": len(report.foreign_key_violations)},
+                    )
+
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                lock = DatabaseOwnerLock(dst)
+                lock.acquire()
+                tmp_path = dst.with_name(f".{dst.name}.restore-{uuid4().hex[:12]}")
+                try:
+                    if dst.exists() and not force:
+                        raise PersistenceError(
+                            f"Restore destination '{dst}' already exists. "
+                            "Pass force=True to replace.",
+                            code="RESTORE_TARGET_EXISTS",
+                            details={"target_path": str(dst)},
+                        )
+                    await backup_db.backup_to(tmp_path)
+                    # Clear stale WAL/SHM sidecar files before/alongside atomic replace
+                    # so SQLite cannot replay frames from the replaced database onto the
+                    # restored snapshot on next open.
+                    for suffix in ("-wal", "-shm"):
+                        sidecar = dst.with_name(f"{dst.name}{suffix}")
+                        with suppress(OSError):
+                            sidecar.unlink(missing_ok=True)
+                    os.replace(tmp_path, dst)
+                    return dst
+                except BaseException:
+                    with suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
+                    raise
+                finally:
+                    lock.release()
+        except (PersistenceError, DatabaseOwnershipError):
+            raise
+        except aiosqlite.Error as exc:
+            raise PersistenceError(
+                f"Backup file '{src}' is corrupt or not a valid SQLite database: {exc}",
+                code="BACKUP_CORRUPT",
+                details={"backup_path": str(src)},
+            ) from exc
+
+    async def prune_terminal_runs(
+        self,
+        *,
+        older_than_days: int,
+        dry_run: bool = True,
+    ) -> PruneReport:
+        """Delete terminal runs older than ``older_than_days`` in FK-safe order.
+
+        Only ``succeeded``, ``failed``, and ``cancelled`` runs are eligible.
+        Active, pending, waiting, cancelling, and ``unknown_outcome`` runs are
+        never pruned. Foreign keys remain enabled throughout the transaction.
+
+        Retention contract: pruning a terminal run intentionally retires its
+        ``run_submissions`` idempotency key and ``operation_ledger`` rows. Callers
+        must choose ``older_than_days`` longer than their idempotency replay window.
+        """
+        if older_than_days < 0:
+            raise ValueError("older_than_days must be >= 0.")
+        cutoff_iso = (utc_now() - timedelta(days=older_than_days)).isoformat()
+        candidate_sql = """
+            SELECT run_id FROM runs
+            WHERE status IN ('succeeded', 'failed', 'cancelled')
+              AND COALESCE(finished_at, updated_at) < ?
+            ORDER BY COALESCE(finished_at, updated_at) ASC
+            """
+        if dry_run:
+            rows = await self.fetch_all(candidate_sql, (cutoff_iso,))
+            run_ids = tuple(str(r["run_id"]) for r in rows)
+            return PruneReport(
+                dry_run=True,
+                cutoff_iso=cutoff_iso,
+                candidate_run_ids=run_ids,
+                deleted_runs=0,
+                deleted_child_rows=0,
+            )
+
+        # Child tables with ON DELETE RESTRICT referencing runs/step_runs/execution_events.
+        restrict_tables = (
+            "checkpoints",
+            "step_deadlines",
+            "retry_schedules",
+            "operation_ledger",
+            "run_submissions",
+            "recovery_decisions",
+            "run_handler_manifests",
+            "step_attempts",
+            "execution_events",
+            "step_runs",
+        )
+        deleted_child_rows = 0
+        deleted_runs = 0
+        async with self.transaction() as conn:
+            async with conn.execute(candidate_sql, (cutoff_iso,)) as cur:
+                fetched_rows = await cur.fetchall()
+            run_ids = tuple(str(r["run_id"]) for r in fetched_rows)
+            if not run_ids:
+                return PruneReport(
+                    dry_run=False,
+                    cutoff_iso=cutoff_iso,
+                    candidate_run_ids=(),
+                    deleted_runs=0,
+                    deleted_child_rows=0,
+                )
+            placeholders = ", ".join("?" for _ in run_ids)
+            for table in restrict_tables:
+                cur = await conn.execute(
+                    f"DELETE FROM {table} WHERE run_id IN ({placeholders})",
+                    run_ids,
+                )
+                if cur.rowcount and cur.rowcount > 0:
+                    deleted_child_rows += int(cur.rowcount)
+            cur = await conn.execute(
+                f"DELETE FROM runs WHERE run_id IN ({placeholders}) "
+                "AND status IN ('succeeded', 'failed', 'cancelled')",
+                run_ids,
+            )
+            deleted_runs = int(cur.rowcount) if cur.rowcount and cur.rowcount > 0 else 0
+
+        return PruneReport(
+            dry_run=False,
+            cutoff_iso=cutoff_iso,
+            candidate_run_ids=run_ids,
+            deleted_runs=deleted_runs,
+            deleted_child_rows=deleted_child_rows,
         )
 
     @asynccontextmanager

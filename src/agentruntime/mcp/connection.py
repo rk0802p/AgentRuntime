@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
 import anyio
+import httpx2
 import mcp.types as mcp_types
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import DEFAULT_INHERITED_ENV_VARS, stdio_client
+from mcp.client.streamable_http import streamable_http_client
 
 from agentruntime.mcp.config import MCPServerConfig, build_restricted_env
 from agentruntime.mcp.error_mapping import MCPError, classify_mcp_exception
@@ -108,19 +111,54 @@ class MCPConnectionManager:
             return self.health()
 
     async def _open_unlocked(self) -> None:
-        env = build_restricted_env(
-            self._config,
-            inherited_defaults=tuple(DEFAULT_INHERITED_ENV_VARS),
-        )
-        params = StdioServerParameters(
-            command=self._config.command,
-            args=list(self._config.args),
-            env=env,
-            cwd=self._config.cwd,
-        )
         stack = AsyncExitStack()
         try:
-            read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
+            if self._config.transport == "streamable_http":
+                assert self._config.url is not None
+                headers: dict[str, str] | None = None
+                if self._config.auth_token_env is not None:
+                    token = os.environ.get(self._config.auth_token_env, "")
+                    if not token:
+                        raise MCPError(
+                            f"MCP auth env var '{self._config.auth_token_env}' "
+                            f"for server '{self._config.server_id}' is unset or empty.",
+                            code="MCP_AUTH_ENV_MISSING",
+                            category=ErrorCategory.AUTHENTICATION_FAILURE,
+                            retryable=False,
+                            outcome_ambiguous=False,
+                            details={"server_id": self._config.server_id},
+                        )
+                    headers = {"Authorization": f"Bearer {token}"}
+                timeout = httpx2.Timeout(
+                    connect=self._config.connect_timeout_seconds,
+                    read=self._config.request_timeout_seconds,
+                    write=self._config.request_timeout_seconds,
+                    pool=self._config.connect_timeout_seconds,
+                )
+                http_client = await stack.enter_async_context(
+                    httpx2.AsyncClient(headers=headers, timeout=timeout)
+                )
+                read_stream, write_stream = await stack.enter_async_context(
+                    streamable_http_client(
+                        self._config.url,
+                        http_client=http_client,
+                        terminate_on_close=True,
+                        max_sse_event_size=self._config.max_sse_event_size,
+                    )
+                )
+            else:
+                assert self._config.command is not None
+                env = build_restricted_env(
+                    self._config,
+                    inherited_defaults=tuple(DEFAULT_INHERITED_ENV_VARS),
+                )
+                params = StdioServerParameters(
+                    command=self._config.command,
+                    args=list(self._config.args),
+                    env=env,
+                    cwd=self._config.cwd,
+                )
+                read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
             session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
             with anyio.fail_after(self._config.connect_timeout_seconds):
                 init_result = await session.initialize()

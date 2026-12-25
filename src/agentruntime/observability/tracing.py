@@ -182,6 +182,7 @@ class TelemetryManager:
         self._tracer: Any | None = None
         self._exporter: Any | None = span_exporter
         self._local_json_exporter: LocalJsonSpanExporter | None = None
+        self._sqlite_span_store: Any | None = None
         self._in_memory_exporter: Any | None = None
         self.span_created_count = 0
         self.export_error_count = 0
@@ -195,8 +196,31 @@ class TelemetryManager:
                     export_path=self.config.export_path,
                     stream=stream,
                     extra_secrets=self._extra_secrets,
+                    max_file_bytes=self.config.max_file_bytes,
+                    max_backup_files=self.config.max_backup_files,
+                    durable_fsync=self.config.durable_fsync,
                 )
                 self._exporter = self._local_json_exporter
+            elif self.config.trace_exporter is TraceExporterKind.SQLITE_DURABLE:
+                from agentruntime.observability.sqlite_exporter import (
+                    SQLiteSpanExporter,
+                    SQLiteSpanStore,
+                )
+
+                db_target = (
+                    self.config.telemetry_db_path
+                    or self.config.export_path
+                    or ".agentruntime/telemetry.db"
+                )
+                self._sqlite_span_store = SQLiteSpanStore(
+                    db_target,
+                    max_stored_spans=self.config.max_stored_spans,
+                    durable_fsync=self.config.durable_fsync,
+                )
+                self._exporter = SQLiteSpanExporter(
+                    self._sqlite_span_store,
+                    extra_secrets=self._extra_secrets,
+                )
             elif self.config.trace_exporter is TraceExporterKind.CONSOLE:
                 self._exporter = create_console_exporter(stream=stream or sys.stderr)
             elif self.config.trace_exporter is TraceExporterKind.IN_MEMORY:
@@ -233,6 +257,10 @@ class TelemetryManager:
     @property
     def local_json_exporter(self) -> LocalJsonSpanExporter | None:
         return self._local_json_exporter
+
+    @property
+    def sqlite_span_store(self) -> Any | None:
+        return self._sqlite_span_store
 
     @property
     def in_memory_exporter(self) -> Any | None:

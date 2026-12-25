@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,8 @@ class ApiTokenCredential:
     role: ApiRole
     actor_id: str
     namespace: str = "default"
+    enabled: bool = True
+    expires_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.token or len(self.token) < 16:
@@ -52,11 +55,16 @@ class ApiTokenCredential:
             raise ValueError("actor_id must be non-empty.")
         if not self.namespace.strip():
             raise ValueError("namespace must be non-empty.")
+        if self.expires_at is not None and (
+            self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None
+        ):
+            raise ValueError("expires_at must be timezone-aware UTC datetime.")
 
     def __repr__(self) -> str:
         return (
             f"ApiTokenCredential(actor_id={self.actor_id!r}, "
-            f"role={self.role.value!r}, namespace={self.namespace!r}, token='***')"
+            f"role={self.role.value!r}, namespace={self.namespace!r}, "
+            f"enabled={self.enabled!r}, token='***')"
         )
 
 
@@ -80,6 +88,11 @@ class ApiConfiguration:
             raise ValueError("max_request_bytes must be >= 1024.")
         if not (1 <= self.max_page_size <= 1000):
             raise ValueError("max_page_size must be between 1 and 1000.")
+        seen_tokens: set[str] = set()
+        for cred in self.credentials:
+            if cred.token in seen_tokens:
+                raise ValueError("Duplicate API token configured in ApiConfiguration.")
+            seen_tokens.add(cred.token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +101,8 @@ class RuntimeConfiguration:
 
     database: Path = DEFAULT_DATABASE_PATH
     max_concurrency: int = 4
+    max_active_runs: int = 4
+    max_tool_concurrency: int | None = None
     security_policy: SecurityPolicy = field(default_factory=default_deny_policy)
     extra_secrets: tuple[str, ...] = ()
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
@@ -98,6 +113,10 @@ class RuntimeConfiguration:
     def __post_init__(self) -> None:
         if self.max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
+        if self.max_active_runs < 1:
+            raise ValueError("max_active_runs must be >= 1.")
+        if self.max_tool_concurrency is not None and self.max_tool_concurrency < 1:
+            raise ValueError("max_tool_concurrency must be >= 1.")
         if self.max_page_size < 1:
             raise ValueError("max_page_size must be >= 1.")
 
@@ -106,6 +125,8 @@ class RuntimeConfiguration:
         return {
             "database": str(self.database),
             "max_concurrency": self.max_concurrency,
+            "max_active_runs": self.max_active_runs,
+            "max_tool_concurrency": self.max_tool_concurrency,
             "policy_id": self.security_policy.policy_id,
             "policy_version": self.security_policy.version,
             "telemetry_enabled": self.telemetry.enabled,

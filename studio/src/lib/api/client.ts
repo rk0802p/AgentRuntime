@@ -28,6 +28,7 @@ import type {
   AuthMeResponse,
   CancelRunRequest,
   CancelRunResponse,
+  DatabaseIntegrityResponse,
   EventPageResponse,
   HealthResponse,
   PersistedMetricsSummary,
@@ -45,6 +46,24 @@ import type {
   WorkflowDetailResponse,
   WorkflowSummary,
 } from "@/types/api";
+
+export function parseTotalCountHeader(headers: Headers): number | null {
+  const raw = headers.get("x-total-count");
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export interface PagedList<T> {
+  items: T[];
+  totalCount: number | null;
+}
 
 export interface ApiClientOptions {
   baseUrl?: string;
@@ -72,6 +91,7 @@ export interface ListApprovalsParams {
 export interface ListWorkflowsParams {
   limit?: number;
   offset?: number;
+  search?: string | null;
 }
 
 export interface ListRunsParams {
@@ -182,7 +202,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
   const fetchImpl =
     options.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
-  async function requestJson(path: string, reqOpts: RequestOptions = {}): Promise<unknown> {
+  async function requestJsonWithHeaders(
+    path: string,
+    reqOpts: RequestOptions = {},
+  ): Promise<{ data: unknown; headers: Headers }> {
     const url = `${baseUrl}${path}`;
     const timeoutMs = reqOpts.timeoutMs ?? defaultTimeoutMs;
     const controller = new AbortController();
@@ -252,7 +275,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       }
 
       try {
-        return JSON.parse(rawText) as unknown;
+        return { data: JSON.parse(rawText) as unknown, headers: response.headers };
       } catch {
         throw new StudioApiError({
           kind: "malformed_response",
@@ -291,6 +314,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     }
   }
 
+  async function requestJson(path: string, reqOpts: RequestOptions = {}): Promise<unknown> {
+    const result = await requestJsonWithHeaders(path, reqOpts);
+    return result.data;
+  }
+
   return {
     async getHealth(reqOpts: RequestOptions = {}): Promise<HealthResponse> {
       const data = await requestJson("/health", { ...reqOpts, skipAuth: true });
@@ -302,6 +330,24 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return parseRuntimeStatus(data);
     },
 
+    async getDatabaseIntegrity(reqOpts: RequestOptions = {}): Promise<DatabaseIntegrityResponse> {
+      const data = await requestJson("/api/v1/runtime/db-check", reqOpts);
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        typeof (data as { ok?: unknown }).ok !== "boolean" ||
+        !Array.isArray((data as { integrity_messages?: unknown }).integrity_messages) ||
+        !Array.isArray((data as { foreign_key_violations?: unknown }).foreign_key_violations)
+      ) {
+        throw new StudioApiError({
+          kind: "malformed_response",
+          code: "INVALID_DB_CHECK_RESPONSE",
+          message: "Database integrity check returned an unexpected payload.",
+        });
+      }
+      return data as DatabaseIntegrityResponse;
+    },
+
     async getMetrics(reqOpts: RequestOptions = {}): Promise<PersistedMetricsSummary> {
       const data = await requestJson("/api/v1/metrics", reqOpts);
       return parseMetricsSummary(data);
@@ -311,26 +357,49 @@ export function createApiClient(options: ApiClientOptions = {}) {
       params: ListWorkflowsParams = {},
       reqOpts: RequestOptions = {},
     ): Promise<WorkflowSummary[]> {
+      const page = await this.listWorkflowsPage(params, reqOpts);
+      return page.items;
+    },
+
+    async listWorkflowsPage(
+      params: ListWorkflowsParams = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<PagedList<WorkflowSummary>> {
       const qs = buildQueryString({
         limit: params.limit ?? STUDIO_CONFIG.defaultPageSize,
         offset: params.offset ?? 0,
+        search: params.search?.trim() || undefined,
       });
-      const data = await requestJson(`/api/v1/workflows${qs}`, reqOpts);
-      return parseWorkflowList(data);
+      const { data, headers } = await requestJsonWithHeaders(`/api/v1/workflows${qs}`, reqOpts);
+      return {
+        items: parseWorkflowList(data),
+        totalCount: parseTotalCountHeader(headers),
+      };
     },
 
     async listRuns(
       params: ListRunsParams = {},
       reqOpts: RequestOptions = {},
     ): Promise<RunListItem[]> {
+      const page = await this.listRunsPage(params, reqOpts);
+      return page.items;
+    },
+
+    async listRunsPage(
+      params: ListRunsParams = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<PagedList<RunListItem>> {
       const qs = buildQueryString({
         limit: params.limit ?? STUDIO_CONFIG.defaultPageSize,
         offset: params.offset ?? 0,
         status: params.status ?? null,
         workflow_name: params.workflowName ?? null,
       });
-      const data = await requestJson(`/api/v1/runs${qs}`, reqOpts);
-      return parseRunList(data);
+      const { data, headers } = await requestJsonWithHeaders(`/api/v1/runs${qs}`, reqOpts);
+      return {
+        items: parseRunList(data),
+        totalCount: parseTotalCountHeader(headers),
+      };
     },
 
     async getWorkflow(

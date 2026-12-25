@@ -231,6 +231,116 @@ def _build_app() -> Any:
         if not payload["ok"]:
             raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE))
 
+    @db_app.command("backup")
+    def db_backup_cmd(
+        destination: Annotated[Path, typer.Argument(help="Destination SQLite backup file path.")],
+        db: Annotated[Path, typer.Option("--db", help="Source SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    ) -> None:
+        """Create a consistent, integrity-checked online SQLite backup."""
+
+        async def _op() -> dict[str, Any]:
+            async with ApplicationService(RuntimeConfiguration(database=db, read_only=True)) as svc:
+                backup_path = await svc.backup_database(destination)
+                return {
+                    "source": str(svc.db_path),
+                    "destination": str(backup_path),
+                    "integrity_ok": True,
+                }
+
+        try:
+            payload = _run_async(_op())
+        except Exception as exc:
+            _exit_for_exception(exc, as_json=json_output)
+            return
+        if json_output:
+            emit_json(payload)
+        else:
+            typer.echo(f"Backed up {payload['source']} -> {payload['destination']} (ok=True)")
+
+    @db_app.command("restore")
+    def db_restore_cmd(
+        backup_file: Annotated[Path, typer.Argument(help="Source SQLite backup file path.")],
+        db: Annotated[Path, typer.Option("--db", help="Target SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        force: Annotated[
+            bool,
+            typer.Option("--force", help="Overwrite an existing target database."),
+        ] = False,
+        json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    ) -> None:
+        """Verify and atomically restore a SQLite backup file."""
+        from agentruntime.persistence.database import SQLiteDatabase
+
+        async def _op() -> dict[str, Any]:
+            restored = await SQLiteDatabase.restore_from(backup_file, db, force=force)
+            return {
+                "backup": str(backup_file.resolve()),
+                "database": str(restored),
+                "restored": True,
+            }
+
+        try:
+            payload = _run_async(_op())
+        except Exception as exc:
+            _exit_for_exception(exc, as_json=json_output)
+            return
+        if json_output:
+            emit_json(payload)
+        else:
+            typer.echo(f"Restored {payload['backup']} -> {payload['database']}")
+
+    @db_app.command("prune")
+    def db_prune_cmd(
+        older_than_days: Annotated[
+            int,
+            typer.Option("--older-than-days", min=0, help="Prune terminal runs older than N days."),
+        ] = 30,
+        apply: Annotated[
+            bool,
+            typer.Option("--apply", help="Actually delete eligible runs (default is dry-run)."),
+        ] = False,
+        db: Annotated[Path, typer.Option("--db", help="SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    ) -> None:
+        """Safely prune old terminal runs (dry-run by default)."""
+
+        async def _op() -> dict[str, Any]:
+            async with ApplicationService(
+                RuntimeConfiguration(database=db, read_only=not apply)
+            ) as svc:
+                report = await svc.prune_terminal_runs(
+                    older_than_days=older_than_days,
+                    dry_run=not apply,
+                )
+                return {
+                    "dry_run": report.dry_run,
+                    "cutoff_iso": report.cutoff_iso,
+                    "candidate_runs": len(report.candidate_run_ids),
+                    "deleted_runs": report.deleted_runs,
+                    "deleted_child_rows": report.deleted_child_rows,
+                }
+
+        try:
+            payload = _run_async(_op())
+        except Exception as exc:
+            _exit_for_exception(exc, as_json=json_output)
+            return
+        if json_output:
+            emit_json(payload)
+        else:
+            mode = "DRY RUN" if payload["dry_run"] else "APPLIED"
+            typer.echo(
+                f"Prune ({mode}): candidates={payload['candidate_runs']} "
+                f"deleted_runs={payload['deleted_runs']} "
+                f"deleted_child_rows={payload['deleted_child_rows']}"
+            )
+
     # ------------------------------------------------------------------
     # Workflows
     # ------------------------------------------------------------------
@@ -928,6 +1038,25 @@ def _build_app() -> Any:
     # Local REST API server
     # ------------------------------------------------------------------
 
+    def _load_api_credentials() -> list[ApiTokenCredential]:
+        creds: list[ApiTokenCredential] = []
+        op_token = os.environ.get("AGENTRUNTIME_OPERATOR_TOKEN")
+        ex_token = os.environ.get("AGENTRUNTIME_EXECUTOR_TOKEN")
+        rd_token = os.environ.get("AGENTRUNTIME_READER_TOKEN")
+        if op_token:
+            creds.append(
+                ApiTokenCredential(token=op_token, role=ApiRole.OPERATOR, actor_id="local-operator")
+            )
+        if ex_token:
+            creds.append(
+                ApiTokenCredential(token=ex_token, role=ApiRole.EXECUTOR, actor_id="local-executor")
+            )
+        if rd_token:
+            creds.append(
+                ApiTokenCredential(token=rd_token, role=ApiRole.READER, actor_id="local-reader")
+            )
+        return creds
+
     @app.command("serve")
     def serve_cmd(
         db: Annotated[Path, typer.Option("--db", help="SQLite database path.")] = (
@@ -950,22 +1079,7 @@ def _build_app() -> Any:
             )
             raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE)) from None
 
-        creds: list[ApiTokenCredential] = []
-        op_token = os.environ.get("AGENTRUNTIME_OPERATOR_TOKEN")
-        ex_token = os.environ.get("AGENTRUNTIME_EXECUTOR_TOKEN")
-        rd_token = os.environ.get("AGENTRUNTIME_READER_TOKEN")
-        if op_token:
-            creds.append(
-                ApiTokenCredential(token=op_token, role=ApiRole.OPERATOR, actor_id="local-operator")
-            )
-        if ex_token:
-            creds.append(
-                ApiTokenCredential(token=ex_token, role=ApiRole.EXECUTOR, actor_id="local-executor")
-            )
-        if rd_token:
-            creds.append(
-                ApiTokenCredential(token=rd_token, role=ApiRole.READER, actor_id="local-reader")
-            )
+        creds = _load_api_credentials()
         if not creds:
             emit_error(
                 "AUTH_NOT_CONFIGURED",
@@ -977,6 +1091,77 @@ def _build_app() -> Any:
         api_cfg = ApiConfiguration(host=host, port=port, credentials=tuple(creds))
         svc = ApplicationService(RuntimeConfiguration(database=db))
         fastapi_app = create_app(svc, api_config=api_cfg, manage_service_lifecycle=True)
+        uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
+
+    @app.command("studio")
+    def studio_cmd(
+        db: Annotated[Path, typer.Option("--db", help="SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        host: Annotated[str, typer.Option("--host", help="Bind host (default loopback).")] = (
+            "127.0.0.1"
+        ),
+        port: Annotated[int, typer.Option("--port", help="Bind port.")] = 8000,
+        dist_dir: Annotated[
+            Path | None,
+            typer.Option(
+                "--dist-dir",
+                help="Path to built Studio dist directory (auto-detects optional package).",
+            ),
+        ] = None,
+    ) -> None:
+        """Serve the REST API and prebuilt Studio SPA from one local origin."""
+        try:
+            import uvicorn
+
+            from agentruntime.api.app import create_app
+        except ImportError as exc:
+            emit_error(
+                "OPTIONAL_DEPENDENCY_MISSING",
+                f"API extra not installed ({exc}). Install with: pip install agentruntime[api]",
+            )
+            raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE)) from None
+
+        resolved_dist_dir = dist_dir
+        if resolved_dist_dir is None:
+            try:
+                import importlib
+
+                studio_pkg = importlib.import_module("agentruntime_studio")
+                pkg_dist = studio_pkg.get_dist_dir()
+                if isinstance(pkg_dist, Path) and pkg_dist.is_dir():
+                    resolved_dist_dir = pkg_dist
+            except ImportError:
+                resolved_dist_dir = None
+        if resolved_dist_dir is None:
+            resolved_dist_dir = Path("studio") / "dist"
+
+        if not resolved_dist_dir.is_dir() or not (resolved_dist_dir / "index.html").is_file():
+            emit_error(
+                "STUDIO_DIST_MISSING",
+                f"Prebuilt Studio assets not found at '{resolved_dist_dir}'. "
+                "Install the optional agentruntime-studio wheel, build with "
+                "'cd studio && npm run build', or pass --dist-dir.",
+            )
+            raise typer.Exit(code=int(ExitCode.NOT_FOUND))
+
+        creds = _load_api_credentials()
+        if not creds:
+            emit_error(
+                "AUTH_NOT_CONFIGURED",
+                "Configure at least one token env var: AGENTRUNTIME_OPERATOR_TOKEN, "
+                "AGENTRUNTIME_EXECUTOR_TOKEN, or AGENTRUNTIME_READER_TOKEN (min 16 chars).",
+            )
+            raise typer.Exit(code=int(ExitCode.INVALID_USAGE))
+
+        api_cfg = ApiConfiguration(host=host, port=port, credentials=tuple(creds))
+        svc = ApplicationService(RuntimeConfiguration(database=db))
+        fastapi_app = create_app(
+            svc,
+            api_config=api_cfg,
+            manage_service_lifecycle=True,
+            studio_dist_dir=resolved_dist_dir,
+        )
         uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
 
     return app

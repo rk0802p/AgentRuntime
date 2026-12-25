@@ -214,6 +214,16 @@ class SQLiteCheckpointStore:
                 f"{checkpoint.sequence} > committed max {max_seq}.",
                 code="CHECKPOINT_FUTURE_SEQUENCE",
             )
+        exact_evt = await self._db.fetch_one(
+            "SELECT 1 AS present FROM execution_events WHERE run_id = ? AND sequence = ?",
+            (run_id, checkpoint.sequence),
+        )
+        if exact_evt is None:
+            raise CheckpointIntegrityError(
+                f"Checkpoint '{checkpoint.checkpoint_id}' references missing event "
+                f"sequence {checkpoint.sequence} for run '{run_id}'.",
+                code="CHECKPOINT_MISSING_EVENT",
+            )
         snapshot = checkpoint.state_snapshot
         run_row = await self._db.fetch_one(
             "SELECT status, workflow_version_id FROM runs WHERE run_id = ?",

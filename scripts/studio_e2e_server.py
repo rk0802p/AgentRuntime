@@ -23,6 +23,8 @@ from agentruntime.application.configuration import (
     RuntimeConfiguration,
 )
 from agentruntime.application.service import ApplicationService
+from agentruntime.core.composition import expand_bounded_loop
+from agentruntime.models.workflow import StepDefinition, StepType, WorkflowDefinition
 from agentruntime.observability.config import TelemetryConfig, TraceExporterKind
 from agentruntime.reliability.errors import CategorizedError, ErrorCategory
 from agentruntime.security import PolicyDecision, PolicyRule, SecurityPolicy
@@ -32,6 +34,7 @@ async def _seed_database(
     db_path: Path,
     policy: SecurityPolicy,
     trace_export_path: Path | None = None,
+    telemetry_db_path: Path | None = None,
 ) -> dict[str, str]:
     wf_ok_v1 = Workflow.from_dict(
         {
@@ -192,6 +195,77 @@ async def _seed_database(
             ],
         }
     )
+    wf_conditional = Workflow.from_dict(
+        {
+            "name": "studio_conditional_branch",
+            "version": "1.0.0",
+            "description": "Conditional branching with ALL_SETTLED fan-in join.",
+            "steps": [
+                {
+                    "id": "decide",
+                    "type": "function",
+                    "function": "demo.route",
+                    "outputs": ["route"],
+                },
+                {
+                    "id": "fast_path",
+                    "type": "function",
+                    "function": "math.double",
+                    "inputs": {"x": 12},
+                    "depends_on": [
+                        {
+                            "step_id": "decide",
+                            "when": {"output_key": "route", "operator": "eq", "value": "fast"},
+                        }
+                    ],
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "slow_path",
+                    "type": "function",
+                    "function": "math.double",
+                    "inputs": {"x": 99},
+                    "depends_on": [
+                        {
+                            "step_id": "decide",
+                            "when": {"output_key": "route", "operator": "eq", "value": "slow"},
+                        }
+                    ],
+                    "outputs": ["doubled"],
+                },
+                {
+                    "id": "summary_join",
+                    "type": "function",
+                    "function": "math.double",
+                    "join_policy": "all_settled",
+                    "inputs": {"x": 5},
+                    "depends_on": [{"step_id": "fast_path"}, {"step_id": "slow_path"}],
+                    "outputs": ["doubled"],
+                },
+            ],
+        }
+    )
+    loop_tmpl = StepDefinition(
+        id="acc",
+        type=StepType.FUNCTION,
+        function="math.inc",
+        inputs={"val": 1},
+        outputs=("val",),
+    )
+    wf_loop = Workflow.from_definition(
+        WorkflowDefinition(
+            name="studio_composed_loop",
+            version="1.0.0",
+            description="Static bounded 3-iteration loop with carried output.",
+            steps=expand_bounded_loop(
+                loop_tmpl,
+                iterations=3,
+                prefix="lp",
+                carry_output_key="val",
+                carry_input_key="val",
+            ),
+        )
+    )
 
     attempts_seen = {"flaky": 0}
 
@@ -215,7 +289,15 @@ async def _seed_database(
             export_path=str(trace_export_path),
         )
         if trace_export_path is not None
-        else TelemetryConfig(enabled=False)
+        else (
+            TelemetryConfig(
+                enabled=True,
+                trace_exporter=TraceExporterKind.SQLITE_DURABLE,
+                telemetry_db_path=str(telemetry_db_path),
+            )
+            if telemetry_db_path is not None
+            else TelemetryConfig(enabled=False)
+        )
     )
 
     run_ids: dict[str, str] = {}
@@ -226,6 +308,8 @@ async def _seed_database(
         telemetry=telemetry,
     ) as rt:
         rt.register_function("math.double", lambda inp: {"doubled": int(inp["x"]) * 2})
+        rt.register_function("math.inc", lambda inp: {"val": int(inp["val"]) + 1})
+        rt.register_function("demo.route", lambda _inp: {"route": "fast"})
         rt.register_function("action.sensitive", lambda inp: {"done": inp["msg"]})
         rt.register_function("demo.fail", fail_fn)
         rt.register_function("demo.flaky", flaky_fn)
@@ -236,6 +320,8 @@ async def _seed_database(
         r_fail = await rt.run(wf_failure, idempotency_key="e2e-fail-1")
         r_retry = await rt.run(wf_retry, idempotency_key="e2e-retry-1")
         r_app = await rt.run(wf_approval, idempotency_key="e2e-approval-1")
+        r_cond = await rt.run(wf_conditional, idempotency_key="e2e-cond-1")
+        r_loop = await rt.run(wf_loop, idempotency_key="e2e-loop-1")
 
         run_ids["v1"] = r_v1.id
         run_ids["v2"] = r_v2.id
@@ -243,6 +329,8 @@ async def _seed_database(
         run_ids["fail"] = r_fail.id
         run_ids["retry"] = r_retry.id
         run_ids["approval"] = r_app.id
+        run_ids["conditional"] = r_cond.id
+        run_ids["loop"] = r_loop.id
     return run_ids
 
 
@@ -261,7 +349,7 @@ def main() -> None:
             PolicyRule(
                 id="allow-demo",
                 effect=PolicyDecision.ALLOW,
-                handler_names=("math.double", "demo.fail", "demo.flaky"),
+                handler_names=("math.double", "math.inc", "demo.route", "demo.fail", "demo.flaky"),
             ),
             PolicyRule(
                 id="approve-sensitive",
@@ -273,16 +361,31 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="agentruntime_studio_e2e_") as tmp:
         db_path = Path(tmp) / "studio_e2e.db"
-        asyncio.run(_seed_database(db_path, policy, trace_export_path=trace_out))
+        tel_db_path = Path(tmp) / "studio_e2e_telemetry.db"
+        asyncio.run(
+            _seed_database(
+                db_path,
+                policy,
+                trace_export_path=trace_out,
+                telemetry_db_path=tel_db_path,
+            )
+        )
 
         service = ApplicationService(
             RuntimeConfiguration(
                 database=db_path,
                 max_concurrency=4,
                 security_policy=policy,
+                telemetry=TelemetryConfig(
+                    enabled=True,
+                    trace_exporter=TraceExporterKind.SQLITE_DURABLE,
+                    telemetry_db_path=str(tel_db_path),
+                ),
             )
         )
         service.functions.register("math.double", lambda inp: {"doubled": int(inp["x"]) * 2})
+        service.functions.register("math.inc", lambda inp: {"val": int(inp["val"]) + 1})
+        service.functions.register("demo.route", lambda _inp: {"route": "fast"})
         service.functions.register("action.sensitive", lambda inp: {"done": inp["msg"]})
         service.functions.register(
             "demo.fail",
@@ -305,7 +408,14 @@ def main() -> None:
                 ),
             ),
         )
-        app = create_app(service, api_config=api_cfg, manage_service_lifecycle=True)
+        dist_dir_raw = os.environ.get("STUDIO_E2E_DIST_DIR")
+        studio_dist_dir = Path(dist_dir_raw) if dist_dir_raw else None
+        app = create_app(
+            service,
+            api_config=api_cfg,
+            manage_service_lifecycle=True,
+            studio_dist_dir=studio_dist_dir,
+        )
         uvicorn.run(app, host=host, port=port, log_level="warning")
 
 

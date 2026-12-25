@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -29,7 +28,7 @@ from agentruntime.observability.inspection import (
 )
 from agentruntime.observability.instrumentation import RuntimeObservability
 from agentruntime.observability.metrics import PersistedMetricsSummary, compute_persisted_metrics
-from agentruntime.persistence.database import IntegrityReport, SQLiteDatabase
+from agentruntime.persistence.database import IntegrityReport, PruneReport, SQLiteDatabase
 from agentruntime.persistence.ownership import resolve_database_path
 from agentruntime.persistence.repositories import (
     PersistedApprovalRecord,
@@ -190,7 +189,6 @@ class ApplicationService:
         self._db: SQLiteDatabase | None = None
         self._persistence: SQLitePersistence | None = None
         self._engine: ExecutionEngine | None = None
-        self._execution_lock = asyncio.Lock()
         self._open = False
 
     @classmethod
@@ -280,6 +278,8 @@ class ApplicationService:
                 tool_registry=self.tools,
                 provider_registry=self.providers,
                 max_concurrency=self.config.max_concurrency,
+                max_active_runs=self.config.max_active_runs,
+                max_tool_concurrency=self.config.max_tool_concurrency,
                 persistence=persistence,
                 reconcilers=self._reconcilers,
                 clock=self._clock,
@@ -293,11 +293,13 @@ class ApplicationService:
         return applied
 
     async def close(self) -> None:
-        """Flush telemetry, close SQLite, and release executor ownership."""
+        """Cancel/drain active runs, flush telemetry, close SQLite, and release ownership."""
         if not self._open and self._db is None:
             return
         self._open = False
         try:
+            if self._engine is not None:
+                await self._engine.shutdown(cancel_active=True, timeout_seconds=5.0)
             if self._observability is not None:
                 self._observability.force_flush(timeout_seconds=5.0)
                 if self._owns_observability:
@@ -365,21 +367,37 @@ class ApplicationService:
     async def list_workflows(
         self,
         *,
+        search: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[WorkflowVersionSummary]:
         """List registered immutable workflow versions in deterministic order."""
         bounded_limit = max(1, min(limit, self.config.max_page_size))
         bounded_offset = max(0, offset)
+        clauses: list[str] = []
+        params: list[Any] = []
+        term = search.strip() if search is not None else ""
+        if term:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_pattern = f"%{escaped}%"
+            clauses.append(
+                "(LOWER(name) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(workflow_version_id) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(definition_hash) LIKE LOWER(?) ESCAPE '\\')"
+            )
+            params.extend((like_pattern, like_pattern, like_pattern))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend((bounded_limit, bounded_offset))
         rows = await self.persistence.db.fetch_all(
-            """
+            f"""
             SELECT workflow_version_id, name, version, definition_hash,
                    canonical_definition, created_at
             FROM workflow_versions
+            {where_sql}
             ORDER BY created_at DESC, workflow_version_id ASC
             LIMIT ? OFFSET ?
             """,
-            (bounded_limit, bounded_offset),
+            tuple(params),
         )
         out: list[WorkflowVersionSummary] = []
         for row in rows:
@@ -396,6 +414,27 @@ class ApplicationService:
                 )
             )
         return out
+
+    async def count_workflows(self, *, search: str | None = None) -> int:
+        """Return total registered workflow versions matching optional ``search``."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        term = search.strip() if search is not None else ""
+        if term:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_pattern = f"%{escaped}%"
+            clauses.append(
+                "(LOWER(name) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(workflow_version_id) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(definition_hash) LIKE LOWER(?) ESCAPE '\\')"
+            )
+            params.extend((like_pattern, like_pattern, like_pattern))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = await self.persistence.db.fetch_one(
+            f"SELECT COUNT(*) AS cnt FROM workflow_versions {where_sql}",
+            tuple(params),
+        )
+        return int(row["cnt"]) if row is not None else 0
 
     async def get_workflow(self, identifier: str) -> WorkflowVersion:
         """Fetch a workflow version by ``workflow_version_id`` or latest by ``name``."""
@@ -521,20 +560,14 @@ class ApplicationService:
     ) -> ExecutionResult:
         """Validate, persist, and execute ``workflow`` through the shared engine."""
         engine = self._require_writable()
-        if self._execution_lock.locked():
-            raise AgentRuntimeError(
-                "This runtime instance is already executing a workflow.",
-                code="ENGINE_BUSY",
-            )
-        async with self._execution_lock:
-            return await engine.run(
-                workflow,
-                inputs=inputs,
-                max_concurrency=max_concurrency,
-                run_id=run_id,
-                idempotency_key=idempotency_key,
-                idempotency_namespace=idempotency_namespace,
-            )
+        return await engine.run(
+            workflow,
+            inputs=inputs,
+            max_concurrency=max_concurrency,
+            run_id=run_id,
+            idempotency_key=idempotency_key,
+            idempotency_namespace=idempotency_namespace,
+        )
 
     async def execute_accepted_run(
         self,
@@ -544,13 +577,7 @@ class ApplicationService:
     ) -> ExecutionResult:
         """Execute a previously persisted ``CREATED`` run via the shared engine."""
         engine = self._require_writable()
-        if self._execution_lock.locked():
-            raise AgentRuntimeError(
-                "This runtime instance is already executing a workflow.",
-                code="ENGINE_BUSY",
-            )
-        async with self._execution_lock:
-            return await engine.resume(run_id, max_concurrency=max_concurrency)
+        return await engine.resume(run_id, max_concurrency=max_concurrency)
 
     async def resume_run(
         self,
@@ -560,13 +587,7 @@ class ApplicationService:
     ) -> ExecutionResult:
         """Recover and resume an interrupted or approval-ready run."""
         engine = self._require_writable()
-        if self._execution_lock.locked():
-            raise AgentRuntimeError(
-                "This runtime instance is already executing a workflow.",
-                code="ENGINE_BUSY",
-            )
-        async with self._execution_lock:
-            return await engine.resume(run_id, max_concurrency=max_concurrency)
+        return await engine.resume(run_id, max_concurrency=max_concurrency)
 
     async def cancel_run(
         self,
@@ -635,6 +656,53 @@ class ApplicationService:
                 )
             )
         return out
+
+    async def count_runs(
+        self,
+        *,
+        status: RunStatus | None = None,
+        workflow_name: str | None = None,
+    ) -> int:
+        """Return total persisted runs matching the provided filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("r.status = ?")
+            params.append(status.value)
+        if workflow_name is not None:
+            clauses.append("wv.name = ?")
+            params.append(workflow_name)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT COUNT(*) AS cnt
+            FROM runs r
+            JOIN workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id
+            {where_sql}
+        """
+        row = await self.persistence.db.fetch_one(sql, tuple(params))
+        return int(row["cnt"]) if row is not None else 0
+
+    async def count_approvals(
+        self,
+        *,
+        run_id: str | None = None,
+        status: ApprovalStatus | None = None,
+    ) -> int:
+        """Return total approval requests matching the provided filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = await self.persistence.db.fetch_one(
+            f"SELECT COUNT(*) AS cnt FROM approval_requests {where_sql}",
+            tuple(params),
+        )
+        return int(row["cnt"]) if row is not None else 0
 
     async def inspect_run(self, run_id: str, *, redact: bool = True) -> DetailedRunInspection:
         """Read-only detailed inspection of ``run_id`` (safe in read-only mode)."""
@@ -811,6 +879,71 @@ class ApplicationService:
             "event_count": len(inspection.events),
         }
 
+    async def list_run_spans(
+        self,
+        run_id: str,
+        *,
+        step_id: str | None = None,
+        name: str | None = None,
+        status: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Query persisted completed spans for ``run_id`` with honest completeness status."""
+        inspection = await self.inspect_run(run_id, redact=True)
+        store = (
+            self._observability.tracer.sqlite_span_store
+            if self._observability is not None
+            else None
+        )
+        trace_ids = [
+            str(seg["trace_id"]) for seg in inspection.trace_segments if seg.get("trace_id")
+        ]
+        bounded_limit = max(1, min(limit, self.config.max_page_size))
+        bounded_offset = max(0, offset)
+        if store is None:
+            return {
+                "run_id": run_id,
+                "telemetry_completeness": "not_configured",
+                "total_matching": 0,
+                "offset": bounded_offset,
+                "limit": bounded_limit,
+                "spans": [],
+                "note": (
+                    "Server-side SQLite span storage is not enabled. "
+                    "Authoritative execution events remain available via /events."
+                ),
+            }
+        spans, total = store.query_spans(
+            run_id=run_id,
+            trace_ids=trace_ids,
+            step_id=step_id,
+            name=name,
+            status=status,
+            offset=bounded_offset,
+            limit=bounded_limit,
+        )
+        has_resumed = any(bool(seg.get("is_resumed")) for seg in inspection.trace_segments)
+        non_terminal = inspection.status.value not in {"succeeded", "failed", "cancelled"}
+        if total == 0:
+            completeness = "segments_only"
+        elif non_terminal or has_resumed or store.error_count > 0:
+            completeness = "potentially_incomplete"
+        else:
+            completeness = "recorded_complete"
+        return {
+            "run_id": run_id,
+            "telemetry_completeness": completeness,
+            "total_matching": total,
+            "offset": bounded_offset,
+            "limit": bounded_limit,
+            "spans": spans,
+            "note": (
+                "Contains completed and persisted spans only; unfinished in-flight spans "
+                "from abrupt terminations are never fabricated."
+            ),
+        }
+
     async def replay_run(
         self,
         run_id: str,
@@ -862,6 +995,22 @@ class ApplicationService:
         """Run SQLite structural and foreign-key integrity checks."""
         return await self.persistence.db.verify_integrity()
 
+    async def backup_database(self, destination: str | Path) -> Path:
+        """Create a consistent online snapshot of the SQLite database."""
+        return await self.persistence.db.backup_to(destination)
+
+    async def prune_terminal_runs(
+        self,
+        *,
+        older_than_days: int,
+        dry_run: bool = True,
+    ) -> PruneReport:
+        """Prune terminal runs older than ``older_than_days`` (dry-run by default)."""
+        return await self.persistence.db.prune_terminal_runs(
+            older_than_days=older_than_days,
+            dry_run=dry_run,
+        )
+
     def get_runtime_status(self) -> RuntimeStatusInfo:
         """Return diagnostic status of this application service."""
         return RuntimeStatusInfo(
@@ -876,7 +1025,9 @@ class ApplicationService:
                 and self._db._owner_lock is not None
                 and self._db._owner_lock.is_held
             ),
-            active_execution=self._execution_lock.locked(),
+            active_execution=(
+                self._engine.active_run_count > 0 if self._engine is not None else False
+            ),
             max_concurrency=self.config.max_concurrency,
             policy_id=self.config.security_policy.policy_id,
             policy_version=self.config.security_policy.version,

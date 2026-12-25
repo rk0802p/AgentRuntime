@@ -10,10 +10,35 @@ Limitations:
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
 from agentruntime.exceptions import PolicyError
+
+_WINDOWS_RESERVED_DEVICE_RE = re.compile(
+    r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$",
+    re.IGNORECASE,
+)
+_WINDOWS_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:[^/\\]")
+_WINDOWS_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
+
+
+def _has_windows_reserved_component(raw_normalized: str) -> str | None:
+    """Return the first Windows reserved device name component, if any."""
+    for part in raw_normalized.split("/"):
+        cleaned = part.rstrip(" .")
+        if cleaned and _WINDOWS_RESERVED_DEVICE_RE.match(cleaned):
+            return cleaned
+    return None
+
+
+def _has_alternate_data_stream(raw_normalized: str) -> bool:
+    """Return True if ``raw_normalized`` contains a colon outside a drive prefix."""
+    remainder = (
+        raw_normalized[2:] if _WINDOWS_DRIVE_ABS_RE.match(raw_normalized) else raw_normalized
+    )
+    return ":" in remainder
 
 
 def _normalize_for_compare(path: Path) -> Path:
@@ -77,6 +102,26 @@ class FilesystemGuard:
                 code="FS_UNC_DENIED",
                 details={"path": raw},
             )
+        if _WINDOWS_DRIVE_RELATIVE_RE.match(raw):
+            raise PolicyError(
+                f"Drive-relative path '{raw}' is not permitted.",
+                code="FS_INVALID_PATH",
+                details={"path": raw},
+            )
+        normalized_slashes = raw.replace("\\", "/")
+        if _has_alternate_data_stream(normalized_slashes):
+            raise PolicyError(
+                f"Alternate data stream syntax in '{raw}' is not permitted.",
+                code="FS_ADS_DENIED",
+                details={"path": raw},
+            )
+        reserved = _has_windows_reserved_component(normalized_slashes)
+        if reserved is not None:
+            raise PolicyError(
+                f"Windows reserved device name '{reserved}' is not permitted.",
+                code="FS_RESERVED_NAME",
+                details={"path": raw, "reserved_name": reserved},
+            )
         if for_write and not self.allow_write:
             raise PolicyError(
                 f"Write access to '{raw}' is denied by filesystem policy.",
@@ -92,7 +137,7 @@ class FilesystemGuard:
 
         # Treat backslashes as separators on all platforms so Windows-style
         # traversal sequences (e.g. "..\secret") are rejected on POSIX too.
-        candidate = Path(raw.replace("\\", "/")).expanduser()
+        candidate = Path(normalized_slashes).expanduser()
         if not candidate.is_absolute():
             # Normalize relative paths strictly against the first allowed root.
             candidate = self.allowed_roots[0] / candidate

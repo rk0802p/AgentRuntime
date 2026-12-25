@@ -123,19 +123,19 @@ export function Pagination({
   offset,
   limit,
   itemCount,
+  totalCount = null,
   onChangeOffset,
   disabled = false,
 }: {
   offset: number;
   limit: number;
   itemCount: number;
+  totalCount?: number | null;
   onChangeOffset: (nextOffset: number) => void;
   disabled?: boolean;
 }) {
   const hasPrev = offset > 0;
-  // Because the REST API list endpoints return plain arrays without a total count,
-  // Next is enabled when a full page was returned.
-  const hasNext = itemCount >= limit;
+  const hasNext = totalCount !== null ? offset + itemCount < totalCount : itemCount >= limit;
   const start = itemCount === 0 ? 0 : offset + 1;
   const end = offset + itemCount;
 
@@ -146,7 +146,13 @@ export function Pagination({
         <span className="font-medium text-[var(--text-primary)]">
           {start}–{end}
         </span>{" "}
-        <span className="text-[var(--text-muted)]">(API omits global total count)</span>
+        {totalCount !== null ? (
+          <span>
+            of <span className="font-medium text-[var(--text-primary)]">{totalCount}</span>
+          </span>
+        ) : (
+          <span className="text-[var(--text-muted)]">(API omits global total count)</span>
+        )}
       </span>
       <div className="flex items-center gap-2">
         <Button

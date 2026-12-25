@@ -310,9 +310,18 @@ function parseStepDependency(raw: unknown, context: string): StepDependencySchem
       message: `Unexpected ${context}: expected dependency object.`,
     });
   }
+  let when: StepDependencySchema["when"] = null;
+  if (isRecord(raw.when)) {
+    when = {
+      output_key: assertString(raw.when, "output_key", `${context}.when`),
+      operator: assertString(raw.when, "operator", `${context}.when`),
+      value: raw.when.value,
+    };
+  }
   return {
     step_id: assertString(raw, "step_id", context),
     required_output: assertNullableString(raw, "required_output", context),
+    ...(when !== null ? { when } : {}),
   };
 }
 
@@ -396,6 +405,7 @@ function parseStepDefinition(raw: unknown, index: number): StepDefinitionSchema 
     inputs: inputsRaw,
     input_refs: parseInputRefs(raw.input_refs, `${ctx}.input_refs`),
     outputs: asStringArray(raw.outputs, `${ctx}.outputs`),
+    ...(typeof raw.join_policy === "string" ? { join_policy: raw.join_policy } : {}),
     retry_policy: parseRetryPolicy(raw.retry_policy, `${ctx}.retry_policy`),
     timeout_seconds: assertNullableNumber(raw, "timeout_seconds", ctx),
     approval: typeof raw.approval === "string" ? raw.approval : "none",

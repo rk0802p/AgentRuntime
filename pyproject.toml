@@ -51,6 +51,9 @@ cli = [
 all = [
     "agentruntime[api,cli,mcp,otel]",
 ]
+yaml = [
+    "pyyaml>=6.0.5",
+]
 
 [project.scripts]
 agentruntime = "agentruntime.cli.main:main"
@@ -66,6 +69,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
     "types-jsonschema>=4.26.0.20261220",
+    "types-pyyaml>=6.0.12.20261223",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -73,6 +77,11 @@ packages = ["src/agentruntime"]
 
 [tool.hatch.build.targets.sdist]
 exclude = [
+    ".hypothesis/**",
+    ".pytest_cache/**",
+    ".mypy_cache/**",
+    ".ruff_cache/**",
+    ".coverage*",
     "benchmarks/results/**",
     "studio/node_modules/**",
     "studio/dist/**",

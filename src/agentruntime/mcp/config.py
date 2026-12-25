@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Literal
+from typing import Any, Literal, Self
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from agentruntime.models.common import FrozenContract, sha256_hex
 from agentruntime.models.tool import SideEffectCategory
@@ -14,6 +15,7 @@ from agentruntime.models.tool import SideEffectCategory
 _SERVER_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _REMOTE_TOOL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def namespaced_tool_name(server_id: str, remote_name: str) -> str:
@@ -30,17 +32,25 @@ def namespaced_tool_name(server_id: str, remote_name: str) -> str:
 
 
 class MCPServerConfig(FrozenContract):
-    """Explicit trusted configuration for one local ``stdio`` MCP server subprocess.
+    """Explicit trusted configuration for one MCP server (``stdio`` or ``streamable_http``).
 
-    Shell command strings are forbidden: ``command`` must be an explicit executable path
-    and ``args`` must be an explicit argument tuple.
+    - ``stdio``: shell command strings are forbidden; ``command`` must be an explicit
+      executable path and ``args`` an explicit argument tuple.
+    - ``streamable_http``: defaults to loopback hosts only unless explicit
+      ``allowed_hosts`` are configured; non-loopback endpoints require ``https://``;
+      bearer credentials are loaded at connect time from ``auth_token_env`` and
+      never embedded in config fingerprints or logs.
     """
 
     server_id: str = Field(min_length=1, max_length=64)
-    transport: Literal["stdio"] = "stdio"
-    command: str = Field(min_length=1, max_length=1024)
+    transport: Literal["stdio", "streamable_http"] = "stdio"
+    command: str | None = Field(default=None, min_length=1, max_length=1024)
     args: tuple[str, ...] = ()
     cwd: str | None = Field(default=None, max_length=1024)
+    url: str | None = Field(default=None, min_length=1, max_length=2048)
+    allowed_hosts: tuple[str, ...] = ()
+    auth_token_env: str | None = Field(default=None, min_length=1, max_length=128)
+    max_sse_event_size: int = Field(default=1_048_576, ge=1024, le=16_777_216)
     enabled: bool = True
     allowed_tools: tuple[str, ...] = ()
     env_allowlist: tuple[str, ...] = ()
@@ -64,13 +74,26 @@ class MCPServerConfig(FrozenContract):
             )
         return value
 
-    @field_validator("command")
+    @field_validator("command", mode="before")
     @classmethod
-    def _check_command(cls, value: str) -> str:
+    def _check_command(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
         if "\x00" in value or "\n" in value or "\r" in value:
             raise ValueError("MCP server command must not contain control characters.")
         if value.strip() != value:
             raise ValueError("MCP server command must not have leading/trailing whitespace.")
+        return value
+
+    @field_validator("cwd", mode="before")
+    @classmethod
+    def _check_cwd(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        if "\x00" in value or "\n" in value or "\r" in value:
+            raise ValueError("MCP server cwd must not contain control characters.")
+        if value.strip() != value:
+            raise ValueError("MCP server cwd must not have leading/trailing whitespace.")
         return value
 
     @field_validator("args")
@@ -107,8 +130,83 @@ class MCPServerConfig(FrozenContract):
                 raise ValueError(f"Environment variable '{key}' value contains null byte.")
         return value
 
+    @field_validator("url", mode="before")
+    @classmethod
+    def _check_url_raw(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        if "\x00" in value or "\n" in value or "\r" in value:
+            raise ValueError("MCP server url must not contain control characters.")
+        if value.strip() != value:
+            raise ValueError("MCP server url must not have leading/trailing whitespace.")
+        return value
+
+    @field_validator("auth_token_env")
+    @classmethod
+    def _check_auth_token_env(cls, value: str | None) -> str | None:
+        if value is not None and not _ENV_KEY_RE.match(value):
+            raise ValueError(f"Invalid auth_token_env variable name '{value}'.")
+        return value
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _check_allowed_hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for host in value:
+            if not host or "*" in host or "/" in host or ":" in host.strip("[]"):
+                raise ValueError(
+                    f"Invalid allowed_hosts entry '{host}': supply exact hostnames only."
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_transport_fields(self) -> Self:
+        if self.transport == "stdio":
+            if not self.command:
+                raise ValueError("stdio MCP server requires 'command'.")
+            if self.url is not None:
+                raise ValueError("stdio MCP server cannot specify 'url'.")
+            if self.auth_token_env is not None:
+                raise ValueError("stdio MCP server cannot specify 'auth_token_env'.")
+            return self
+
+        # streamable_http validation
+        if not self.url:
+            raise ValueError("streamable_http MCP server requires 'url'.")
+        if self.command is not None:
+            raise ValueError("streamable_http MCP server cannot specify 'command'.")
+        parsed = urlsplit(self.url)
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError("streamable_http URL scheme must be 'http' or 'https'.")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("streamable_http URL must not embed credentials.")
+        if parsed.fragment:
+            raise ValueError("streamable_http URL must not contain a fragment.")
+        hostname = (parsed.hostname or "").lower()
+        if not hostname:
+            raise ValueError("streamable_http URL must include a hostname.")
+        is_loopback = hostname in _LOOPBACK_HOSTS
+        if parsed.scheme == "http" and not is_loopback:
+            raise ValueError(
+                "Plaintext 'http://' MCP URLs are permitted for loopback hosts only; "
+                "use 'https://' for remote endpoints."
+            )
+        if not is_loopback:
+            allow_lower = {h.lower() for h in self.allowed_hosts}
+            if hostname not in allow_lower:
+                raise ValueError(f"Remote MCP host '{hostname}' is not listed in allowed_hosts.")
+        return self
+
     def config_fingerprint(self) -> str:
-        """Canonical fingerprint of server launch identity (excludes timeouts/secrets)."""
+        """Canonical fingerprint of server launch/endpoint identity (excludes secrets)."""
+        if self.transport == "streamable_http":
+            return sha256_hex(
+                {
+                    "server_id": self.server_id,
+                    "transport": self.transport,
+                    "url": self.url,
+                    "allowed_hosts": list(self.allowed_hosts),
+                }
+            )
         return sha256_hex(
             {
                 "server_id": self.server_id,

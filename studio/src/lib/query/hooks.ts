@@ -74,11 +74,15 @@ export function useMetricsQuery() {
   return query;
 }
 
-export function useWorkflowsQuery(params: { limit: number; offset: number }) {
+export function useWorkflowsQuery(params: {
+  limit: number;
+  offset: number;
+  search?: string | null;
+}) {
   const { apiClient, sessionId, isAuthenticated } = useAuth();
   const query = useQuery({
     queryKey: queryKeys.workflows(sessionId, params),
-    queryFn: ({ signal }) => apiClient.listWorkflows(params, { signal }),
+    queryFn: ({ signal }) => apiClient.listWorkflowsPage(params, { signal }),
     enabled: isAuthenticated,
     staleTime: STUDIO_CONFIG.polling.workflowsStaleMs,
     retry: (count, err) => !isAuthFailure(err) && count < 1,
@@ -103,7 +107,7 @@ export function useRunsQuery(params: {
   };
   const query = useQuery({
     queryKey: queryKeys.runs(sessionId, keyParams),
-    queryFn: ({ signal }) => apiClient.listRuns(keyParams, { signal }),
+    queryFn: ({ signal }) => apiClient.listRunsPage(keyParams, { signal }),
     enabled: isAuthenticated,
     staleTime: STUDIO_CONFIG.polling.runsStaleMs,
     refetchInterval: (q) => {
@@ -114,7 +118,7 @@ export function useRunsQuery(params: {
         return false;
       }
       const data = q.state.data;
-      if (data && data.some((run) => getRunStatusMeta(run.status).isActive)) {
+      if (data && data.items.some((run) => getRunStatusMeta(run.status).isActive)) {
         return STUDIO_CONFIG.polling.activeRunsMs;
       }
       return false;

@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from agentruntime.core.context import InMemoryRunContext, StepErrorRecord
 from agentruntime.exceptions import CheckpointIntegrityError, RecoveryError
 from agentruntime.models.common import deep_freeze
+from agentruntime.models.events import EventType
 from agentruntime.models.execution import Checkpoint, RunStatus, StepStatus
+from agentruntime.models.workflow import JoinPolicy
 from agentruntime.persistence.repositories import RunInspection, SQLitePersistence
 
 
@@ -145,13 +147,26 @@ async def reconstruct_run_context(
     ctx.attempts = list(inspection.attempts)
     ctx.events = list(inspection.events)
     ctx._event_seq = inspection.events[-1].sequence
+    for ev in inspection.events:
+        if ev.event_type is EventType.STEP_SKIPPED and ev.step_id is not None:
+            raw_cause = ev.payload.get("skip_cause")
+            if isinstance(raw_cause, str) and raw_cause:
+                ctx.skipped_causes[ev.step_id] = raw_cause
 
-    # Validate dependency invariant: a SUCCEEDED step cannot depend on a non-SUCCEEDED step.
+    unselected_causes = {"unselected_branch", "all_branches_unselected"}
+    # Validate dependency invariant: a SUCCEEDED step cannot depend on a failed/unknown/cancelled
+    # step, and may only depend on an unselected SKIPPED branch under JoinPolicy.ALL_SETTLED.
     for step in wf.steps:
         if ctx.step_executions[step.id].status is StepStatus.SUCCEEDED:
             for dep in step.depends_on:
                 dep_status = ctx.step_executions[dep.step_id].status
-                if dep_status is not StepStatus.SUCCEEDED:
+                dep_cause = ctx.skipped_causes.get(dep.step_id)
+                allowed_unselected = (
+                    step.join_policy is JoinPolicy.ALL_SETTLED
+                    and dep_status is StepStatus.SKIPPED
+                    and dep_cause in unselected_causes
+                )
+                if dep_status is not StepStatus.SUCCEEDED and not allowed_unselected:
                     raise RecoveryError(
                         f"Inconsistent state: completed step '{step.id}' depends on "
                         f"'{dep.step_id}' in status '{dep_status.value}'.",
@@ -159,7 +174,8 @@ async def reconstruct_run_context(
                     )
 
     if run_ctx.status is RunStatus.SUCCEEDED and not all(
-        ctx.step_executions[s.id].status is StepStatus.SUCCEEDED for s in wf.steps
+        ctx.step_executions[s.id].status in {StepStatus.SUCCEEDED, StepStatus.SKIPPED}
+        for s in wf.steps
     ):
         raise RecoveryError(
             f"Inconsistent state: run '{run_id}' is SUCCEEDED but has non-succeeded steps.",
