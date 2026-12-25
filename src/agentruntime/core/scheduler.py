@@ -935,6 +935,20 @@ class DAGScheduler:
                                 )
                                 skipped_any = True
                                 break
+                            if dep_status is StepStatus.SUCCEEDED and dep.when is not None:
+                                upstream_out = ctx.outputs.get(dep.step_id) or {}
+                                if not dep.when.evaluate(upstream_out):
+                                    await self._mark_step_skipped(
+                                        ctx,
+                                        step.id,
+                                        reason=(
+                                            f"Branch condition on '{dep.step_id}."
+                                            f"{dep.when.output_key}' "
+                                            f"({dep.when.operator.value}) evaluated to false."
+                                        ),
+                                    )
+                                    skipped_any = True
+                                    break
 
                 # 2. Release due WAITING_RETRY steps whose scheduled time has elapsed.
                 now = self._clock.now()
@@ -1184,7 +1198,9 @@ class DAGScheduler:
 
             # Determine terminal run outcome.
             statuses = {step.id: ctx.get_step_status(step.id) for step in ctx.workflow.steps}
-            if all(status is StepStatus.SUCCEEDED for status in statuses.values()):
+            if all(
+                status in {StepStatus.SUCCEEDED, StepStatus.SKIPPED} for status in statuses.values()
+            ) and not any(status is StepStatus.FAILED for status in statuses.values()):
                 await self._transition_run(
                     ctx,
                     RunStatus.SUCCEEDED,

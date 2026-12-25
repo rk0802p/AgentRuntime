@@ -95,6 +95,20 @@ def validate_workflow_structure(workflow: WorkflowDefinition) -> list[str]:
                             "output_key": dep.required_output,
                         },
                     )
+            if dep.when is not None:
+                upstream = steps_by_id[dep.step_id]
+                if dep.when.output_key not in upstream.outputs:
+                    raise WorkflowValidationError(
+                        f"Step '{step.id}' branch condition references output "
+                        f"'{dep.when.output_key}' from '{dep.step_id}', which is not declared "
+                        "in its outputs.",
+                        code="UNAVAILABLE_OUTPUT_REF",
+                        details={
+                            "step_id": step.id,
+                            "upstream_step_id": dep.step_id,
+                            "output_key": dep.when.output_key,
+                        },
+                    )
 
     # Kahn's algorithm detects cycles anywhere, including disconnected components.
     ready = deque(step.id for step in workflow.steps if in_degree[step.id] == 0)
