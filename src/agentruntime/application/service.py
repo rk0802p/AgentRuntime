@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -190,7 +189,6 @@ class ApplicationService:
         self._db: SQLiteDatabase | None = None
         self._persistence: SQLitePersistence | None = None
         self._engine: ExecutionEngine | None = None
-        self._execution_lock = asyncio.Lock()
         self._open = False
 
     @classmethod
@@ -558,20 +556,14 @@ class ApplicationService:
     ) -> ExecutionResult:
         """Validate, persist, and execute ``workflow`` through the shared engine."""
         engine = self._require_writable()
-        if self._execution_lock.locked():
-            raise AgentRuntimeError(
-                "This runtime instance is already executing a workflow.",
-                code="ENGINE_BUSY",
-            )
-        async with self._execution_lock:
-            return await engine.run(
-                workflow,
-                inputs=inputs,
-                max_concurrency=max_concurrency,
-                run_id=run_id,
-                idempotency_key=idempotency_key,
-                idempotency_namespace=idempotency_namespace,
-            )
+        return await engine.run(
+            workflow,
+            inputs=inputs,
+            max_concurrency=max_concurrency,
+            run_id=run_id,
+            idempotency_key=idempotency_key,
+            idempotency_namespace=idempotency_namespace,
+        )
 
     async def execute_accepted_run(
         self,
@@ -581,13 +573,7 @@ class ApplicationService:
     ) -> ExecutionResult:
         """Execute a previously persisted ``CREATED`` run via the shared engine."""
         engine = self._require_writable()
-        if self._execution_lock.locked():
-            raise AgentRuntimeError(
-                "This runtime instance is already executing a workflow.",
-                code="ENGINE_BUSY",
-            )
-        async with self._execution_lock:
-            return await engine.resume(run_id, max_concurrency=max_concurrency)
+        return await engine.resume(run_id, max_concurrency=max_concurrency)
 
     async def resume_run(
         self,
@@ -597,13 +583,7 @@ class ApplicationService:
     ) -> ExecutionResult:
         """Recover and resume an interrupted or approval-ready run."""
         engine = self._require_writable()
-        if self._execution_lock.locked():
-            raise AgentRuntimeError(
-                "This runtime instance is already executing a workflow.",
-                code="ENGINE_BUSY",
-            )
-        async with self._execution_lock:
-            return await engine.resume(run_id, max_concurrency=max_concurrency)
+        return await engine.resume(run_id, max_concurrency=max_concurrency)
 
     async def cancel_run(
         self,
@@ -976,7 +956,9 @@ class ApplicationService:
                 and self._db._owner_lock is not None
                 and self._db._owner_lock.is_held
             ),
-            active_execution=self._execution_lock.locked(),
+            active_execution=(
+                self._engine.active_run_count > 0 if self._engine is not None else False
+            ),
             max_concurrency=self.config.max_concurrency,
             policy_id=self.config.security_policy.policy_id,
             policy_version=self.config.security_policy.version,

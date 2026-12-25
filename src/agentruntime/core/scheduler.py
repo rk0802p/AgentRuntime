@@ -72,12 +72,14 @@ class DAGScheduler:
         provider_registry: ProviderRegistry | None = None,
         agent_fault_hook: Callable[[str], None] | None = None,
         observability: Any | None = None,
+        global_semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
         self._functions = function_registry
         self._tools = tool_registry
         self._max_concurrency = max_concurrency
+        self._global_semaphore = global_semaphore
         self._persistence = persistence
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._rng: RandomSource = rng if rng is not None else DefaultRandomSource()
@@ -200,6 +202,32 @@ class DAGScheduler:
             if saved.workflow_deadline_at is not None:
                 wf_deadline = saved.workflow_deadline_at
         return op_deadline, wf_deadline
+
+    async def _run_step_with_slot(
+        self,
+        step: StepDefinition,
+        ctx: InMemoryRunContext,
+        attempt: StepAttempt,
+        *,
+        effective_timeout: float | None,
+        max_result_bytes: int | None = None,
+    ) -> dict[str, Any] | AgentWaitingApproval:
+        if self._global_semaphore is None:
+            return await self._run_step(
+                step,
+                ctx,
+                attempt,
+                effective_timeout=effective_timeout,
+                max_result_bytes=max_result_bytes,
+            )
+        async with self._global_semaphore:
+            return await self._run_step(
+                step,
+                ctx,
+                attempt,
+                effective_timeout=effective_timeout,
+                max_result_bytes=max_result_bytes,
+            )
 
     async def _run_step(
         self,
@@ -998,7 +1026,7 @@ class DAGScheduler:
                             attempt = await self._start_step_attempt(ctx, step.id)
                             task: asyncio.Task[dict[str, Any] | AgentWaitingApproval] = (
                                 asyncio.create_task(
-                                    self._run_step(
+                                    self._run_step_with_slot(
                                         step,
                                         ctx,
                                         attempt,

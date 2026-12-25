@@ -51,6 +51,8 @@ def map_exception_to_http(exc: AgentRuntimeError) -> tuple[int, str, str]:
         if exc.code == "DATABASE_NOT_FOUND":
             return (404, exc.code, exc.message)
         return (503, exc.code, exc.message)
+    if exc.code == "RUN_ALREADY_ACTIVE":
+        return (409, exc.code, exc.message)
     if exc.code == "ENGINE_BUSY":
         return (503, exc.code, exc.message)
     return (400, exc.code, exc.message)

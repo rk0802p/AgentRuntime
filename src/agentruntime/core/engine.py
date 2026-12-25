@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
@@ -45,7 +46,11 @@ class ExecutionEngine:
     execution state remains strictly in-memory.
 
     Current constraints:
-    - Supports one active execution per engine instance at a time (``ENGINE_BUSY``).
+    - Supports up to ``max_active_runs`` concurrent logical runs per engine instance
+      (default: ``4``), sharing a bounded global step-execution semaphore
+      (``max_concurrency``) across active runs.
+    - Duplicate concurrent execution of the same ``run_id`` is rejected with
+      ``RUN_ALREADY_ACTIVE``; exceeding ``max_active_runs`` is rejected with ``ENGINE_BUSY``.
     - Executes DAG workflows only (arbitrary graph cycles are rejected).
     - Non-preemptive synchronous handlers run via ``asyncio.to_thread``.
     """
@@ -56,6 +61,7 @@ class ExecutionEngine:
         function_registry: FunctionRegistry | None = None,
         tool_registry: ToolRegistry | None = None,
         max_concurrency: int = 4,
+        max_active_runs: int = 4,
         persistence: SQLitePersistence | None = None,
         reconcilers: Mapping[str, ReconciliationAdapter] | None = None,
         clock: Clock | None = None,
@@ -68,6 +74,8 @@ class ExecutionEngine:
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
+        if max_active_runs < 1:
+            raise ValueError("max_active_runs must be >= 1.")
         self.functions = function_registry if function_registry is not None else FunctionRegistry()
         self.tools = tool_registry if tool_registry is not None else ToolRegistry()
         if provider_registry is None:
@@ -78,6 +86,7 @@ class ExecutionEngine:
             self.providers = provider_registry
         self._agent_fault_hook = agent_fault_hook
         self.max_concurrency = max_concurrency
+        self.max_active_runs = max_active_runs
         self.persistence = persistence
         self._reconcilers: dict[str, ReconciliationAdapter] = dict(reconcilers or {})
         self._clock = clock
@@ -90,7 +99,26 @@ class ExecutionEngine:
             self._security_policy = security_policy
         self._extra_secrets: tuple[str, ...] = tuple(extra_secrets)
         self._observability = observability
-        self._active = False
+        self._active_run_ids: set[str] = set()
+        self._global_semaphore: asyncio.Semaphore | None = None
+        self._global_semaphore_loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def active_run_count(self) -> int:
+        """Number of logical runs currently executing on this engine instance."""
+        return len(self._active_run_ids)
+
+    @property
+    def active_run_ids(self) -> frozenset[str]:
+        """Immutable snapshot of currently executing logical run IDs."""
+        return frozenset(self._active_run_ids)
+
+    def _get_global_semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._global_semaphore is None or self._global_semaphore_loop is not loop:
+            self._global_semaphore = asyncio.Semaphore(self.max_concurrency)
+            self._global_semaphore_loop = loop
+        return self._global_semaphore
 
     def validate(self, workflow: WorkflowDefinition) -> list[str]:
         """Validate structure, supported step types, and handler/provider registrations."""
@@ -224,17 +252,24 @@ class ExecutionEngine:
         """Recover and resume eligible remaining steps for ``run_id``."""
         from agentruntime.reliability.recovery import RecoveryManager
 
-        if self._active:
+        if run_id in self._active_run_ids:
             raise AgentRuntimeError(
-                "This ExecutionEngine instance is already executing a workflow.",
+                f"Run '{run_id}' is already actively executing on this engine instance.",
+                code="RUN_ALREADY_ACTIVE",
+                details={"run_id": run_id},
+            )
+        if len(self._active_run_ids) >= self.max_active_runs:
+            raise AgentRuntimeError(
+                f"ExecutionEngine reached max_active_runs={self.max_active_runs}.",
                 code="ENGINE_BUSY",
+                details={"active_runs": len(self._active_run_ids)},
             )
         persistence = self._require_persistence()
         limit = self.max_concurrency if max_concurrency is None else max_concurrency
         if limit < 1:
             raise ValueError("max_concurrency must be >= 1.")
 
-        self._active = True
+        self._active_run_ids.add(run_id)
         try:
             manager = RecoveryManager(
                 persistence,
@@ -268,6 +303,7 @@ class ExecutionEngine:
                 provider_registry=self.providers,
                 agent_fault_hook=self._agent_fault_hook,
                 observability=self._observability,
+                global_semaphore=self._get_global_semaphore(),
             )
             obs = self._observability
             if obs is None or not obs.config.enabled:
@@ -327,7 +363,7 @@ class ExecutionEngine:
                 )
                 return result
         finally:
-            self._active = False
+            self._active_run_ids.discard(run_id)
 
     async def run(
         self,
@@ -347,10 +383,17 @@ class ExecutionEngine:
         - Submitting the same key with a different fingerprint raises
           ``IdempotencyConflictError``.
         """
-        if self._active:
+        if run_id is not None and run_id in self._active_run_ids:
             raise AgentRuntimeError(
-                "This ExecutionEngine instance is already executing a workflow.",
+                f"Run '{run_id}' is already actively executing on this engine instance.",
+                code="RUN_ALREADY_ACTIVE",
+                details={"run_id": run_id},
+            )
+        if len(self._active_run_ids) >= self.max_active_runs:
+            raise AgentRuntimeError(
+                f"ExecutionEngine reached max_active_runs={self.max_active_runs}.",
                 code="ENGINE_BUSY",
+                details={"active_runs": len(self._active_run_ids)},
             )
         self.validate(workflow)
 
@@ -358,7 +401,9 @@ class ExecutionEngine:
         if limit < 1:
             raise ValueError("max_concurrency must be >= 1.")
 
-        self._active = True
+        tracked_run_id: str | None = run_id
+        if tracked_run_id is not None:
+            self._active_run_ids.add(tracked_run_id)
         try:
             if self.persistence is not None:
                 from agentruntime.core.reconstruction import reconstruct_run_context
@@ -425,6 +470,15 @@ class ExecutionEngine:
                 )
                 deadline_at = ctx.created_at + timedelta(seconds=workflow.runtime.timeout_seconds)
                 ctx.run_context = ctx.run_context.model_copy(update={"deadline_at": deadline_at})
+            if tracked_run_id is None:
+                tracked_run_id = ctx.run_id
+                if tracked_run_id in self._active_run_ids:
+                    raise AgentRuntimeError(
+                        f"Run '{tracked_run_id}' is already actively executing.",
+                        code="RUN_ALREADY_ACTIVE",
+                        details={"run_id": tracked_run_id},
+                    )
+                self._active_run_ids.add(tracked_run_id)
 
             scheduler = DAGScheduler(
                 function_registry=self.functions,
@@ -438,6 +492,7 @@ class ExecutionEngine:
                 provider_registry=self.providers,
                 agent_fault_hook=self._agent_fault_hook,
                 observability=self._observability,
+                global_semaphore=self._get_global_semaphore(),
             )
             obs = self._observability
             if obs is None or not obs.config.enabled:
@@ -491,4 +546,5 @@ class ExecutionEngine:
                 )
                 return result
         finally:
-            self._active = False
+            if tracked_run_id is not None:
+                self._active_run_ids.discard(tracked_run_id)
