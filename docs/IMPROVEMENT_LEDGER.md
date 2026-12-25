@@ -79,3 +79,10 @@ Classification legend:
 | ID | Class | Area | Problem | Evidence | Severity | Decision | Status | Regression Tests |
 |---|---|---|---|---|---|---|---|---|
 | IMP-022 | B | API / CLI / Distribution (`LIM-010`) | Studio required running two separate servers (FastAPI + Vite dev/preview) and configuring CORS. | `src/agentruntime/api/app.py`, `src/agentruntime/cli/main.py` | Medium | Add optional `studio_dist_dir` same-origin static serving to `create_app()` guarded by `FilesystemGuard`, plus `agentruntime studio` CLI command sharing `_load_api_credentials()`. Keeps Node.js optional for core runtime users. | Resolved | `test_studio_static_serving_spa_fallback_and_headers`, `test_studio_dist_dir_requires_index_html`, `test_cli_studio_missing_dist_dir_fails_cleanly` (PASS) |
+
+
+## Cycle 9 Resolved Item (`IMP-023`)
+
+| ID | Class | Area | Problem | Evidence | Severity | Decision | Status | Regression Tests |
+|---|---|---|---|---|---|---|---|---|
+| IMP-023 | B | Observability (`exporters.py`, `LIM-007`) | `LocalJsonSpanExporter` appended indefinitely to disk without rotation, had no optional `os.fsync` durability mode, and incremented `error_count` outside `_lock`. | `src/agentruntime/observability/exporters.py` | Medium | Add optional `max_file_bytes`/`max_backup_files` rotation, optional `durable_fsync=True` batch sync (fast default preserved), and move `error_count += 1` inside `_lock`. | Resolved | `test_local_json_span_exporter_rotates_and_bounds_backups`, `test_local_json_span_exporter_durable_fsync_calls_os_fsync`, `test_local_json_span_exporter_zero_backup_truncates`, `test_local_json_span_exporter_validates_bounds` (PASS) |
