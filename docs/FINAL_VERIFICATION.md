@@ -88,7 +88,7 @@
 | STUDIO-D27 | Portfolio screenshots captured | PASS | 8 curated PNGs in `docs/assets/screenshots/` |
 | STUDIO-D28 | README links & claims verified | PASS | Updated `README.md` with relative screenshot links |
 | STUDIO-D29 | Security & limitations docs updated | PASS | `docs/STUDIO_SECURITY.md`, `docs/LIMITATIONS.md` |
-| STUDIO-D30 | Final learning retrospective completed | PASS | `docs/LEARNING_JOURNAL.md` + `docs/INTERVIEW_GUIDE.md` |
+| STUDIO-D30 | Final learning retrospective completed | PASS | `docs/INTERVIEW_GUIDE.md` (personal learning notes kept locally) |
 | STUDIO-D31 | Interview guide completed | PASS | `docs/INTERVIEW_GUIDE.md` |
 | STUDIO-D32 | Resume material prepared | PASS | `docs/PORTFOLIO_GUIDE.md` |
 | STUDIO-D33 | Complete regression suite passes | PASS | 425 Python + 48 Studio unit tests |

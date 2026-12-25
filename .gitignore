@@ -48,3 +48,6 @@ benchmarks/results/*.tmp
 Thumbs.db
 .vscode/
 .idea/
+
+# Private local notes (excluded from public repository)
+/docs/LEARNING_JOURNAL.md

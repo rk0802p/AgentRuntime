@@ -49,7 +49,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-A18 | Browser integration tests pass | Playwright (`msedge` channel) `1 passed (3.9s)` against real FastAPI + temp SQLite DB | PASS |
 | STUDIO-A19 | Built application connectivity is verified | E2E ran against `npm run preview` (`dist/` on `127.0.0.1:4173`) proxying to real API | PASS |
 | STUDIO-A20 | Existing packaging remains valid | `pyproject.toml` excludes `studio/node_modules/**` and `studio/dist/**`; wheel packages `src/agentruntime` only | PASS |
-| STUDIO-A21 | Documentation and learning journal are updated | `studio/README.md`, `docs/STUDIO_*.md`, `docs/LEARNING_JOURNAL.md`, `docs/PROGRESS.md`, `docs/ROADMAP.md`, `docs/LIMITATIONS.md`, `README.md` | PASS |
+| STUDIO-A21 | Documentation and learning notes are updated | `studio/README.md`, `docs/STUDIO_*.md`, `docs/PROGRESS.md`, `docs/ROADMAP.md`, `docs/LIMITATIONS.md`, `README.md` (private learning notes kept locally) | PASS |
 | STUDIO-A22 | Git working tree is clean after checkpoint | Verified post-commit via `git status --short` | PASS |
 
 ## Stage 14B — Workflow Visualization, Execution Inspection & Observability Acceptance Matrix
@@ -83,7 +83,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-B25 | Real browser integration tests pass | Playwright (`msedge`) `1 passed (8.0s)` against live FastAPI + built `dist/` + exported OTel `.jsonl` | PASS |
 | STUDIO-B26 | Representative resource measurements recorded | `5/20/100`-node layout medians `0.024/0.117/0.471 ms` (`n=25`); Vite build `671 ms` | PASS |
 | STUDIO-B27 | Desktop and responsive visual checks completed | Inspected `1366x768` & `390x844` screenshots; `CodeId` wrapping resolved (`whitespace-nowrap`) | PASS |
-| STUDIO-B28 | Documentation and learning journal updated | `STUDIO_VISUALIZATION.md`, `STUDIO_EXECUTION_INSPECTION.md`, `STUDIO_TRACING.md`, `LEARNING_JOURNAL.md`, `PROGRESS.md`, `ROADMAP.md`, `LIMITATIONS.md` | PASS |
+| STUDIO-B28 | Documentation and learning notes updated | `STUDIO_VISUALIZATION.md`, `STUDIO_EXECUTION_INSPECTION.md`, `STUDIO_TRACING.md`, `PROGRESS.md`, `ROADMAP.md`, `LIMITATIONS.md` (private learning notes kept locally) | PASS |
 | STUDIO-B29 | Final regression and packaging checks pass | Wheel/sdist exclusions verified; `mypy`, `ruff`, `vitest`, `playwright`, `git diff --check` | PASS |
 | STUDIO-B30 | Git checkpoint created with a clean working tree | Verified post-commit via `git status --short` | PASS |
 
@@ -125,7 +125,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-C31 | Credentials and sensitive inputs not persisted | Verified `localStorage.length === 0`, `sessionStorage.length === 0`, URL clean in E2E | PASS |
 | STUDIO-C32 | Resource measurements recorded | Initial JS `379.27 kB` (`112.75 kB` gzip); lazy `ApprovalsPage` `3.84 kB` gzip, `ToolsPage` `1.53 kB` gzip | PASS |
 | STUDIO-C33 | Documentation updated | Created `STUDIO_OPERATIONS.md`, `STUDIO_APPROVALS.md`, `STUDIO_REPLAY.md`; updated mapping/roadmap/progress | PASS |
-| STUDIO-C34 | Learning journal completed | Stage 14C retrospective appended to `docs/LEARNING_JOURNAL.md` | PASS |
+| STUDIO-C34 | Learning retrospective completed | Stage 14C retrospective recorded privately (excluded from public repo) | PASS |
 | STUDIO-C35 | Final regression and Git checkpoint verified | Verified prior to focused Stage 14C checkpoint commit | PASS |
 
 ## Stage 14D — Final Verification Summary (`STUDIO-D01`–`STUDIO-D35`)

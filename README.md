@@ -209,7 +209,7 @@ Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resum
 | Local REST API (`FastAPI`) | Optional feature (`[api]`), verified offline | Loopback `127.0.0.1` only; bearer-token RBAC (`202` requires explicit resume) |
 | Windows 11 verification | Verified | Python 3.11.9, CPU-only laptop |
 | Linux CI verification | Configured, remote execution not yet verified | `.github/workflows/ci.yml` covers `ubuntu-latest` + `windows-latest` |
-| Distributed execution / dashboard | Out of scope | Single executor per SQLite DB in `v0.1.0` |
+| Distributed execution | Out of scope | Single executor per SQLite DB in `v0.1.0` |
 
 ## Verified Results & Benchmarks
 
@@ -217,28 +217,28 @@ Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resum
 
 - **Offline backend test suite:** `425 passed` (unit, Hypothesis property-based, integration, `os._exit()` crash recovery, security audit, MCP, observability/replay, SDK/CLI/API, Stage 14C API, and `REF-001`–`REF-015` reference workflows)
 - **Studio unit/component tests:** `48 passed` across `8` test files (`Vitest` + React Testing Library)
-- **Studio cross-stack E2E tests:** `2 passed` (`Playwright` / `msedge` against live FastAPI + built `dist/`, verified at Stage 14C)
+- **Studio cross-stack E2E tests:** `2 passed` (`Playwright` / `msedge` against live FastAPI + built `dist/`)
 - **Studio production build:** `816ms` (`379.69 kB` / `112.78 kB` gzip initial entry JS)
 - **Combined statement + branch coverage:** `80%` (`8,005` statements, `2,008` branches; `state_machine.py` `100%`, `workflow.py` `98%`, `context.py` `96%`, `api/auth.py` `96%`, `redaction.py` `95%`, `recovery.py` `92%`, `policies.py` `92%`)
 - **Coverage gaps:** `cli/main.py` and `cli/formatting.py` report `0%` in-process (tested via subprocesses); `providers/gemini.py` is `47%` offline (live API opt-in).
 
-### Reproducible Benchmark Highlights (Stage 12)
+### Reproducible Benchmark Highlights
 
-Measured on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, `7,520.2 MB` RAM (`766.2 MB` available), SQLite `WAL + synchronous=FULL + foreign_keys=ON`, source commit `ee11a28` (`dirty: True`, raw artifacts under [`benchmarks/results/`](benchmarks/results/summaries/benchmark_summary.md)):
+Measured on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, `7,520.2 MB` RAM (`1,201.2 MB` available), SQLite `WAL + synchronous=FULL + foreign_keys=ON`, clean pre-sanitization release commit `1df7554` (`dirty: False`, raw artifacts under [`benchmarks/results/`](benchmarks/results/summaries/benchmark_summary.md); full table in [docs/FINAL_BENCHMARKS.md](docs/FINAL_BENCHMARKS.md)):
 
 | Scenario | n | Median (ms) | p95 (ms) |
 |----------|---|-------------|----------|
-| `inmemory_1_step` | 30 | `0.757` | `0.898` |
-| `inmemory_5_step_linear` | 30 | `2.778` | `3.528` |
-| `inmemory_20_step_linear` | 30 | `11.168` | `12.396` |
-| `inmemory_20_step_parallel_c4` | 30 | `8.418` | `10.441` |
-| `inmemory_100_step_linear` | 30 | `69.628` | `86.450` |
-| `sqlite_5_step_telemetry_disabled` | 10 | `309.074` | n/a |
-| `sqlite_5_step_telemetry_local_json` | 10 | `333.548` | n/a |
-| `replay_5_step_full` | 20 | `27.881` | `45.366` |
-| `cli_cold_inspect_subprocess` | 3 | `950.950` | n/a |
+| `inmemory_1_step` | 30 | `0.778` | `1.126` |
+| `inmemory_5_step_linear` | 30 | `2.953` | `3.639` |
+| `inmemory_20_step_linear` | 30 | `11.755` | `13.314` |
+| `inmemory_20_step_parallel_c4` | 30 | `9.652` | `11.931` |
+| `inmemory_100_step_linear` | 30 | `74.735` | `89.261` |
+| `sqlite_5_step_telemetry_disabled` | 10 | `344.780` | n/a |
+| `sqlite_5_step_telemetry_local_json` | 10 | `395.902` | n/a |
+| `replay_5_step_full` | 20 | `24.474` | `26.234` |
+| `cli_cold_inspect_subprocess` | 3 | `787.775` | n/a |
 
-- **Main-process RSS (Stage 12 runner):** `47.28 MB` → `54.58 MB` peak; peak traced Python allocations: `612.6 KB`.
+- **Main-process RSS:** `46.98 MB` → `54.38 MB` peak; peak traced Python allocations: `611.8 KB`.
 - **Separate Stage 8 MCP benchmark** (`n=10`, `mcp==2.4.0` local `stdio` fixture): warm `echo` invocation median `3.29 ms` (startup + handshake `1,538.14 ms`, combined parent+child RSS `157.24 MB`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Claim-to-Evidence Table
