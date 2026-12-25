@@ -22,6 +22,7 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
   );
   const [selectedTraceId, setSelectedTraceId] = useState<string>("");
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
+  const [showUnassociated, setShowUnassociated] = useState(false);
 
   const traceIds = useMemo(() => {
     const ids = new Set<string>();
@@ -80,6 +81,7 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
       setImportedSpans(spans);
       setImportMeta({ fileName: file.name, invalidLines });
       setSelectedSpanId(null);
+      setShowUnassociated(false);
       const firstMatch = trace?.trace_segments.find((seg) =>
         spans.some((s) => s.trace_id === seg.trace_id),
       );
@@ -95,6 +97,7 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
     setImportError(null);
     setSelectedSpanId(null);
     setSelectedTraceId("");
+    setShowUnassociated(false);
   }
 
   if (isLoading) {
@@ -116,10 +119,10 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
       </Notice>
 
       {unrelatedTraceWarning ? (
-        <Notice tone="warning" title="Imported trace does not match this run">
+        <Notice tone="warning" title="Imported trace excluded from this run's waterfall">
           Trace <code className="font-mono">{activeTraceId}</code> is not listed in this run&apos;s
-          persisted trace segments. Verify you imported the export for this run to avoid
-          misattributing spans.
+          persisted trace segments. To prevent misleading attribution, it is excluded from the
+          run-specific waterfall unless you explicitly inspect it as unassociated imported data.
         </Notice>
       ) : null}
 
@@ -245,6 +248,34 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
             title="No span export loaded"
             description="The REST API returns trace segment correlations only. To inspect individual span timing and nesting, load a redacted JSONL span export file locally."
           />
+        ) : unrelatedTraceWarning && !showUnassociated ? (
+          <div className="space-y-3 rounded-[var(--radius-lg)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-4 text-xs text-[var(--status-warning-fg)]">
+            <p className="font-medium">
+              Unassociated imported trace isolated ({waterfall.rows.length} span
+              {waterfall.rows.length === 1 ? "" : "s"} in{" "}
+              <code className="font-mono">{activeTraceId}</code>).
+            </p>
+            <p>
+              This file&apos;s trace ID does not match any persisted segment recorded for this run.
+              It is not displayed as part of this run&apos;s execution waterfall.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowUnassociated(true)}
+                className="rounded-[var(--radius-sm)] border border-[var(--status-warning-border)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]"
+              >
+                Inspect as unassociated trace
+              </button>
+              <button
+                type="button"
+                onClick={clearImported}
+                className="rounded-[var(--radius-sm)] border border-transparent px-2.5 py-1 text-xs font-medium underline hover:opacity-80"
+              >
+                Discard imported file
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs">
@@ -282,6 +313,7 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
                   onChange={(e) => {
                     setSelectedTraceId(e.target.value);
                     setSelectedSpanId(null);
+                    setShowUnassociated(false);
                   }}
                   className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px]"
                 >

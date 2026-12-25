@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
   MarkerType,
   MiniMap,
   ReactFlow,
+  useReactFlow,
   type Edge,
   type Node,
   type NodeTypes,
@@ -19,6 +20,36 @@ import { applyStepStatusOverlay, buildWorkflowGraph } from "./workflowGraph";
 const NODE_TYPES: NodeTypes = {
   stepNode: StepNode,
 };
+
+function ResizeFitView({ containerRef }: { containerRef: React.RefObject<HTMLDivElement | null> }) {
+  const { fitView } = useReactFlow();
+  const lastSizeRef = useRef<{ width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const width = Math.round(entry.contentRect.width);
+      const height = Math.round(entry.contentRect.height);
+      const prev = lastSizeRef.current;
+      if (
+        prev !== null &&
+        (Math.abs(width - prev.width) > 16 || Math.abs(height - prev.height) > 16)
+      ) {
+        void fitView({ padding: 0.2, duration: 120 });
+      }
+      lastSizeRef.current = { width, height };
+    });
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [containerRef, fitView]);
+
+  return null;
+}
 
 interface WorkflowDagCanvasProps {
   definition: WorkflowDefinitionSchema;
@@ -38,6 +69,7 @@ export function WorkflowDagCanvas({
   heightClass = "h-[400px]",
 }: WorkflowDagCanvasProps) {
   const [showDataRefs, setShowDataRefs] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   // Recompute canonical layout ONLY when the immutable definition changes.
   const baseGraph = useMemo(() => buildWorkflowGraph(definition), [definition]);
@@ -150,6 +182,7 @@ export function WorkflowDagCanvas({
       </div>
 
       <div
+        ref={containerRef}
         className={`overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${heightClass}`}
       >
         <ReactFlow
@@ -167,6 +200,7 @@ export function WorkflowDagCanvas({
           onPaneClick={() => onSelectStep(null)}
           proOptions={{ hideAttribution: true }}
         >
+          <ResizeFitView containerRef={containerRef} />
           <Background gap={20} size={1} color="#e5e7eb" />
           <Controls showInteractive={false} />
           {baseGraph.nodes.length >= 6 ? <MiniMap zoomable pannable nodeStrokeWidth={2} /> : null}

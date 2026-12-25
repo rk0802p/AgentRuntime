@@ -2,7 +2,26 @@
 
 **AgentRuntime is a local-first Python execution engine for durable AI agent workflows, providing transactional checkpoints, crash recovery, policy-controlled tool execution, MCP integration, persistent approvals, bounded execution and side-effect-free historical replay.**
 
-> **Release status:** `v0.1.0` (Alpha) — Stages 0–13 complete locally on `main`. Runs offline on modest CPU-only hardware (Windows 11 and Linux, Python `>=3.11`) without Docker, GPUs, Redis, PostgreSQL, or cloud accounts. *Not a production replacement for Temporal, LangGraph, or enterprise orchestration platforms.*
+> **Release status:** `v0.1.0` (Alpha) — Stages 0–13 and optional **AgentRuntime Studio** Stages 14A–14D complete locally on `main`. Runs offline on modest CPU-only hardware (Windows 11 and Linux, Python `>=3.11`) without Docker, GPUs, Redis, PostgreSQL, or cloud accounts. *Not a production replacement for Temporal, LangGraph, or enterprise orchestration platforms.*
+
+## AgentRuntime Studio
+
+![AgentRuntime Studio Overview](docs/assets/screenshots/overview-1920x1080.png)
+
+| Interactive Workflow DAG | Run Inspector (Parallel Diamond) | Approval Inbox & Review |
+|---|---|---|
+| ![Workflow DAG](docs/assets/screenshots/workflow-detail-dag-1366x768.png) | ![Run Inspector](docs/assets/screenshots/run-inspector-diamond-1366x768.png) | ![Approvals](docs/assets/screenshots/stage14c-approvals-operator-decided-1366x768.png) |
+
+Launch the isolated offline local demo in two terminals (see [docs/LOCAL_DEMO.md](docs/LOCAL_DEMO.md)):
+
+```powershell
+# Terminal 1 — isolated demo API (loopback-only, ephemeral tokens)
+uv run python scripts/run_demo.py
+
+# Terminal 2 — AgentRuntime Studio frontend
+cd studio
+npm run dev
+```
 
 ## Problem Statement
 
@@ -196,7 +215,10 @@ Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resum
 
 ### Test Suite & Coverage
 
-- **Offline test suite:** `423 passed` (unit, Hypothesis property-based, integration, `os._exit()` crash recovery, security audit, MCP, observability/replay, SDK/CLI/API, and `REF-001`–`REF-015` reference workflows)
+- **Offline backend test suite:** `425 passed` (unit, Hypothesis property-based, integration, `os._exit()` crash recovery, security audit, MCP, observability/replay, SDK/CLI/API, Stage 14C API, and `REF-001`–`REF-015` reference workflows)
+- **Studio unit/component tests:** `48 passed` across `8` test files (`Vitest` + React Testing Library)
+- **Studio cross-stack E2E tests:** `2 passed` (`Playwright` / `msedge` against live FastAPI + built `dist/`, verified at Stage 14C)
+- **Studio production build:** `816ms` (`379.69 kB` / `112.78 kB` gzip initial entry JS)
 - **Combined statement + branch coverage:** `80%` (`8,005` statements, `2,008` branches; `state_machine.py` `100%`, `workflow.py` `98%`, `context.py` `96%`, `api/auth.py` `96%`, `redaction.py` `95%`, `recovery.py` `92%`, `policies.py` `92%`)
 - **Coverage gaps:** `cli/main.py` and `cli/formatting.py` report `0%` in-process (tested via subprocesses); `providers/gemini.py` is `47%` offline (live API opt-in).
 
@@ -255,7 +277,8 @@ Full details: [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/THREAT_MODEL.
 
 ## Documentation
 
-- [Studio Dashboard (Stage 14A)](studio/README.md) | [Studio Architecture](docs/STUDIO_ARCHITECTURE.md) | [Studio API Mapping](docs/STUDIO_API_MAPPING.md) | [Studio Security](docs/STUDIO_SECURITY.md)
+- [Studio Dashboard](studio/README.md) | [Local Demo](docs/LOCAL_DEMO.md) | [Portfolio Guide](docs/PORTFOLIO_GUIDE.md) | [Interview Guide](docs/INTERVIEW_GUIDE.md)
+- [Final Verification](docs/FINAL_VERIFICATION.md) | [Final Benchmarks](docs/FINAL_BENCHMARKS.md) | [Studio Architecture](docs/STUDIO_ARCHITECTURE.md) | [Studio API Mapping](docs/STUDIO_API_MAPPING.md) | [Studio Security](docs/STUDIO_SECURITY.md)
 - [Architecture](docs/ARCHITECTURE.md) | [Execution Semantics](docs/EXECUTION_SEMANTICS.md) | [Requirements Matrix](docs/REQUIREMENTS.md)
 - [SDK Guide](docs/SDK.md) | [CLI Guide](docs/CLI.md) | [API Guide](docs/API.md) | [MCP Integration](docs/MCP_INTEGRATION.md)
 - [Observability](docs/OBSERVABILITY.md) | [Replay](docs/REPLAY.md) | [Testing](docs/TESTING.md) | [Benchmarks](docs/BENCHMARKS.md)

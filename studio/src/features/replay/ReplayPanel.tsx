@@ -118,7 +118,13 @@ export function ReplayPanel({ runId }: ReplayPanelProps) {
               </div>
             </div>
 
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--status-success-border)] bg-[var(--status-success-bg)] px-2.5 py-1 text-xs font-medium text-[var(--status-success-fg)]">
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+                report.state_matches
+                  ? "border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success-fg)]"
+                  : "border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]"
+              }`}
+            >
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               State matches: {report.state_matches ? "Yes" : "No"}
             </div>

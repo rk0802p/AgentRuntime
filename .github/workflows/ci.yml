@@ -64,3 +64,38 @@ jobs:
           & "$env:RUNNER_TEMP\core-venv\Scripts\pip.exe" install (Get-ChildItem dist\agentruntime-*.whl | Select-Object -First 1).FullName
           & "$env:RUNNER_TEMP\core-venv\Scripts\python.exe" -c "import agentruntime; print('CORE_OK', agentruntime.__version__)"
         if: runner.os == 'Windows'
+
+  studio:
+    name: Studio Frontend (ubuntu-latest / Node 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: studio/package-lock.json
+
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Prettier format check
+        run: npm run format:check
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Vitest unit & component tests
+        run: npm run test
+
+      - name: Production build
+        run: npm run build

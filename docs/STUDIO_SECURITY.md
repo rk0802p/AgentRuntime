@@ -1,4 +1,4 @@
-# AgentRuntime Studio — Security Model (Stage 14A)
+# AgentRuntime Studio — Security Model (Stages 14A–14D)
 
 ## Threat Boundaries & Guarantees
 
@@ -21,16 +21,17 @@
 3. **Backend authorization authority**
    - The backend remains the sole authority for authentication and RBAC (`reader`, `executor`, `operator`).
    - Studio never assumes a user is authenticated until `GET /api/v1/runtime/status` returns `200 OK`.
-   - Because the API lacks a `/api/v1/auth/me` endpoint, Studio never infers or displays a fabricated user role or actor ID.
-   - Hiding future mutation buttons is UX clarity only, never a security boundary.
+   - Studio fetches `GET /api/v1/auth/me` on connect to display server-derived `{ actor_id, role, capabilities }` (never inferred client-side, never accepting client-supplied roles).
+   - Hiding or disabling mutation buttons is UX clarity only, never a security boundary; the backend independently authorizes every endpoint.
 
 4. **Session & cache isolation**
    - Disconnecting or replacing a token immediately clears `tokenRef`, cancels in-flight authenticated requests, removes all `["session", ...]` entries from TanStack Query's cache, and increments `sessionId`.
    - A `401 Unauthorized` response on any authenticated query triggers automatic disconnect and cache purge.
 
-5. **Safe diagnostics & read-only Stage 14A**
-   - Stage 14A issues **only HTTP `GET` requests** (verified by unit and Playwright cross-stack tests).
+5. **Safe diagnostics, mutation discipline & trace isolation**
+   - All operational mutations use `retry: false` and pessimistic (server-confirmed) updates; `POST /api/v1/approvals/{id}/decision` derives `decided_by` strictly from `principal.actor_id`.
    - `parseRuntimeStatus()` strips the raw `database_path` string before returning data to UI components so absolute local filesystem paths are not exposed in the Diagnostics screen.
+   - Imported OpenTelemetry `.jsonl` traces whose `trace_id` does not match the run's persisted `trace_segments` are excluded from the run-specific waterfall by default behind an explicit opt-in toggle.
    - Provider credentials, environment secrets, raw `Authorization` headers, and stack traces are never rendered.
 
 ## Explicit Non-Goals & Limitations

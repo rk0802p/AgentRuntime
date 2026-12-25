@@ -140,3 +140,26 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
   - Unit tests: `46 passed` across `7` files (`tests/unit/stage14c-operations.test.tsx`).
   - Playwright E2E (`msedge`, live FastAPI + built `dist/`): `stage14c-operations.spec.ts` (`1 passed`, `6.2s`) + `studio.spec.ts` (`1 passed`, `6.2s`).
   - Production build: initial JS `379.27 kB` (`112.75 kB` gzip); lazy `ApprovalsPage` `12.47 kB` (`3.84 kB` gzip), `ToolsPage` `4.32 kB` (`1.53 kB` gzip), `WorkflowDetailPage` `18.10 kB` (`5.09 kB` gzip), `RunInspectorPage` `49.19 kB` (`12.54 kB` gzip).
+
+
+## Stage 14D — Final Product Polish, Verification & Portfolio Release Readiness
+
+- **Studio fixes & polish:**
+  - `TraceExplorerPanel.tsx`: isolated unrelated imported JSONL traces behind an explicit opt-in toggle (`Inspect as unassociated trace`) instead of rendering them directly in the run-specific waterfall.
+  - `ReplayPanel.tsx`: fixed `State matches: No` badge to use danger semantic tone instead of green success styling.
+  - `AppShell.tsx`: updated sidebar label to `Studio · v0.1.0`; added compact mobile `Online`/`Offline` badge and tighter `390px` header spacing so `Run Inspector` does not truncate.
+  - `WorkflowDagCanvas.tsx`: added `ResizeObserver`-backed `ResizeFitView` helper (refits only on `>16px` container size changes, never on status polling).
+  - `ConfirmDialog.tsx`: added focus restoration to the triggering element on close.
+  - Added `studio/tests/unit/stage14d-polish.test.tsx` (trace isolation + focus restoration).
+- **Local demo & CI:**
+  - Created `scripts/run_demo.py` (isolated `.agentruntime/demo/demo.db`, ephemeral `secrets.token_urlsafe(24)` loopback tokens, `--reset`, 3 seeded offline demos).
+  - Extended `.github/workflows/ci.yml` with a `studio` job (Node 22, `npm ci`, format, lint, typecheck, Vitest, production build). Remote CI execution pending authorization.
+- **Packaging & verification:**
+  - `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src/agentruntime` (`95` source files), `uv run pytest -q -m "not live"` (**`425 passed` in `141.85s`**).
+  - `uv run python scripts/release_smoke_test.py` (`SMOKE_OK version=0.1.0 replay=verified`).
+  - `uv build` + archive inspection (`py.typed` + all 7 migration modules in wheel; zero `node_modules`/`studio/dist`/`.db`/`.env`) + isolated venv install (`CORE_WHEEL_OK 0.1.0`).
+  - Studio: Prettier, ESLint, `tsc -b --noEmit`, **`48 passed`** across `8` Vitest files (`3.68s`), `vite build` (`816ms`, `112.78 kB` gzip entry JS).
+- **Portfolio documentation & assets:**
+  - Copied 8 curated screenshots to `docs/assets/screenshots/`.
+  - Created `docs/LOCAL_DEMO.md`, `docs/PORTFOLIO_GUIDE.md`, `docs/FINAL_VERIFICATION.md`, `docs/FINAL_BENCHMARKS.md`, `docs/INTERVIEW_GUIDE.md`.
+  - Updated `README.md`, `studio/README.md`, `docs/STUDIO_SECURITY.md`, `docs/LIMITATIONS.md`, `docs/ROADMAP.md`, `docs/REQUIREMENTS.md`.

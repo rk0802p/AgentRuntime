@@ -66,7 +66,7 @@ export function AppShell() {
           </div>
           <div className="leading-tight">
             <div className="text-sm font-semibold text-[var(--text-primary)]">AgentRuntime</div>
-            <div className="text-[11px] text-[var(--text-muted)]">Studio · Stage 14C</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Studio · v0.1.0</div>
           </div>
         </div>
         <button
@@ -139,28 +139,42 @@ export function AppShell() {
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-[var(--z-sticky)] flex h-14 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="sticky top-0 z-[var(--z-sticky)] flex h-14 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:gap-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] lg:hidden"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] lg:hidden"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
             >
               <Menu className="h-4.5 w-4.5" aria-hidden="true" />
             </button>
-            <h1 className="truncate text-base font-semibold text-[var(--text-primary)]">
+            <h1 className="truncate text-sm font-semibold text-[var(--text-primary)] sm:text-base">
               {pageTitle}
             </h1>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
             {healthQuery.isLoading ? (
               <StatusBadge label="Checking…" tone="neutral" icon="none" />
             ) : runtimeHealthy ? (
-              <StatusBadge label="Runtime Online" tone="success" />
+              <>
+                <span className="hidden sm:inline-flex">
+                  <StatusBadge label="Runtime Online" tone="success" />
+                </span>
+                <span className="inline-flex sm:hidden">
+                  <StatusBadge label="Online" tone="success" />
+                </span>
+              </>
             ) : (
-              <StatusBadge label="Runtime Offline" tone="danger" />
+              <>
+                <span className="hidden sm:inline-flex">
+                  <StatusBadge label="Runtime Offline" tone="danger" />
+                </span>
+                <span className="inline-flex sm:hidden">
+                  <StatusBadge label="Offline" tone="danger" />
+                </span>
+              </>
             )}
 
             <span className="hidden text-xs text-[var(--text-secondary)] md:inline">

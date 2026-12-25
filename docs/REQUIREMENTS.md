@@ -127,3 +127,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-C33 | Documentation updated | Created `STUDIO_OPERATIONS.md`, `STUDIO_APPROVALS.md`, `STUDIO_REPLAY.md`; updated mapping/roadmap/progress | PASS |
 | STUDIO-C34 | Learning journal completed | Stage 14C retrospective appended to `docs/LEARNING_JOURNAL.md` | PASS |
 | STUDIO-C35 | Final regression and Git checkpoint verified | Verified prior to focused Stage 14C checkpoint commit | PASS |
+
+## Stage 14D — Final Verification Summary (`STUDIO-D01`–`STUDIO-D35`)
+
+See [FINAL_VERIFICATION.md](FINAL_VERIFICATION.md) for the complete 35-row `STUDIO-D01`–`STUDIO-D35` acceptance matrix with exact commands, outcomes, and qualifications.
