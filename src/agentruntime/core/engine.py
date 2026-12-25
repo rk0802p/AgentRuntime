@@ -37,17 +37,17 @@ if TYPE_CHECKING:
 
 
 class ExecutionEngine:
-    """Runs validated deterministic DAG workflows using trusted local registries.
+    """Runs validated deterministic, agentic, and hybrid DAG workflows.
 
     When ``persistence`` is supplied, SQLite is the authoritative record for
     workflow versions, run state, steps, attempts, handler manifests, events,
-    and checkpoints. When omitted, execution state remains strictly in-memory.
+    checkpoints, budgets, approvals, and operation ledger entries. When omitted,
+    execution state remains strictly in-memory.
 
-    Limitations in Stage 4:
-    - Full retry backoff middleware and idempotency ledgers arrive in Stage 5.
-    - Supports one active execution per engine instance at a time.
-    - Agent steps (``StepType.AGENT``) are rejected prior to execution (Stage 7).
-    - Approvals, policies, and MCP tools are not yet implemented.
+    Current constraints:
+    - Supports one active execution per engine instance at a time (``ENGINE_BUSY``).
+    - Executes DAG workflows only (arbitrary graph cycles are rejected).
+    - Non-preemptive synchronous handlers run via ``asyncio.to_thread``.
     """
 
     def __init__(

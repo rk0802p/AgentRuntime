@@ -50,6 +50,12 @@ class RuntimeStatusResponse(BaseModel):
     dependencies: dict[str, bool]
 
 
+class DatabaseIntegrityResponse(BaseModel):
+    ok: bool
+    integrity_messages: list[str]
+    foreign_key_violations: list[dict[str, str | int]]
+
+
 class WorkflowRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

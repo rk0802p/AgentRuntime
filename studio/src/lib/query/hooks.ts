@@ -74,7 +74,11 @@ export function useMetricsQuery() {
   return query;
 }
 
-export function useWorkflowsQuery(params: { limit: number; offset: number }) {
+export function useWorkflowsQuery(params: {
+  limit: number;
+  offset: number;
+  search?: string | null;
+}) {
   const { apiClient, sessionId, isAuthenticated } = useAuth();
   const query = useQuery({
     queryKey: queryKeys.workflows(sessionId, params),

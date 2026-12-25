@@ -72,6 +72,7 @@ export interface ListApprovalsParams {
 export interface ListWorkflowsParams {
   limit?: number;
   offset?: number;
+  search?: string | null;
 }
 
 export interface ListRunsParams {
@@ -314,6 +315,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const qs = buildQueryString({
         limit: params.limit ?? STUDIO_CONFIG.defaultPageSize,
         offset: params.offset ?? 0,
+        search: params.search?.trim() || undefined,
       });
       const data = await requestJson(`/api/v1/workflows${qs}`, reqOpts);
       return parseWorkflowList(data);

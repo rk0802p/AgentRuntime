@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO
@@ -76,13 +77,24 @@ class LocalJsonSpanExporter(SpanExporter):
         export_path: str | Path | None = None,
         stream: TextIO | None = None,
         extra_secrets: Sequence[str] = (),
+        max_in_memory_spans: int = 10_000,
     ) -> None:
+        if max_in_memory_spans < 0:
+            raise ValueError("max_in_memory_spans must be >= 0.")
         self._export_path = Path(export_path) if export_path is not None else None
         self._stream = stream
         self._extra_secrets = tuple(extra_secrets)
         self._lock = threading.Lock()
-        self.exported_spans: list[dict[str, Any]] = []
+        self._max_in_memory_spans = max_in_memory_spans
+        self._exported_spans: deque[dict[str, Any]] = deque(maxlen=max_in_memory_spans)
+        self.dropped_spans = 0
         self.error_count = 0
+
+    @property
+    def exported_spans(self) -> list[dict[str, Any]]:
+        """Snapshot of the most recent in-memory exported spans (bounded FIFO)."""
+        with self._lock:
+            return list(self._exported_spans)
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         if not _OTEL_AVAILABLE:  # pragma: no cover
@@ -92,7 +104,13 @@ class LocalJsonSpanExporter(SpanExporter):
                 serialize_readable_span(span, extra_secrets=self._extra_secrets) for span in spans
             ]
             with self._lock:
-                self.exported_spans.extend(records)
+                if self._max_in_memory_spans > 0:
+                    overflow = len(self._exported_spans) + len(records) - self._max_in_memory_spans
+                    if overflow > 0:
+                        self.dropped_spans += overflow
+                    self._exported_spans.extend(records)
+                else:
+                    self.dropped_spans += len(records)
                 if self._export_path is not None:
                     self._export_path.parent.mkdir(parents=True, exist_ok=True)
                     with self._export_path.open("a", encoding="utf-8") as handle:

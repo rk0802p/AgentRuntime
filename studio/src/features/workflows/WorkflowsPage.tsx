@@ -12,26 +12,16 @@ import { EmptyState, ErrorState, LoadingSkeleton, Pagination } from "@/component
 
 function WorkflowsContent() {
   const [offset, setOffset] = useState(0);
-  const [localFilter, setLocalFilter] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
   const limit = STUDIO_CONFIG.defaultPageSize;
 
-  const query = useWorkflowsQuery({ limit, offset });
+  const trimmedSearch = searchTerm.trim();
+  const query = useWorkflowsQuery({
+    limit,
+    offset,
+    search: trimmedSearch || null,
+  });
   const workflows = useMemo(() => query.data ?? [], [query.data]);
-
-  // Client-side filter applies ONLY to the currently loaded page because the
-  // REST API does not expose a search query parameter on GET /api/v1/workflows.
-  const filtered = useMemo(() => {
-    const term = localFilter.trim().toLowerCase();
-    if (!term) {
-      return workflows;
-    }
-    return workflows.filter(
-      (wf) =>
-        wf.name.toLowerCase().includes(term) ||
-        wf.workflow_version_id.toLowerCase().includes(term) ||
-        wf.definition_hash.toLowerCase().includes(term),
-    );
-  }, [localFilter, workflows]);
 
   return (
     <div className="space-y-4">
@@ -46,19 +36,21 @@ function WorkflowsContent() {
           />
           <Input
             type="search"
-            value={localFilter}
-            onChange={(e) => setLocalFilter(e.target.value)}
-            placeholder="Filter loaded page by name or ID"
-            aria-label="Filter loaded workflows page"
+            value={searchTerm}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setOffset(0);
+            }}
+            placeholder="Search workflows by name, ID, or hash"
+            aria-label="Search workflows"
             className="pl-8"
           />
         </div>
       </div>
 
-      {localFilter.trim() ? (
+      {trimmedSearch ? (
         <p className="text-xs text-[var(--text-muted)]">
-          Filtering only the {workflows.length} workflow version(s) in the currently loaded page
-          (server-side workflow search is not exposed by the API).
+          Showing server-filtered results matching &ldquo;{trimmedSearch}&rdquo;.
         </p>
       ) : null}
 
@@ -78,17 +70,20 @@ function WorkflowsContent() {
         />
       ) : workflows.length === 0 ? (
         <EmptyState
-          title={offset === 0 ? "No workflows registered" : "No more workflows on this page"}
-          description={
-            offset === 0
-              ? "Register a workflow using the Python SDK, CLI, or reference examples to inspect it here."
-              : "Return to the previous page to see earlier workflow versions."
+          title={
+            trimmedSearch
+              ? "No workflows match your search"
+              : offset === 0
+                ? "No workflows registered"
+                : "No more workflows on this page"
           }
-        />
-      ) : filtered.length === 0 ? (
-        <EmptyState
-          title="No matches in loaded page"
-          description="No workflow in the current page matches your filter term. Clear the filter or navigate pages."
+          description={
+            trimmedSearch
+              ? "Try a different workflow name, version ID, or definition hash."
+              : offset === 0
+                ? "Register a workflow using the Python SDK, CLI, or reference examples to inspect it here."
+                : "Return to the previous page to see earlier workflow versions."
+          }
         />
       ) : (
         <>
@@ -105,7 +100,7 @@ function WorkflowsContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {filtered.map((wf) => (
+                {workflows.map((wf) => (
                   <tr key={wf.workflow_version_id} className="hover:bg-[var(--bg-canvas)]">
                     <td className="px-4 py-2.5">
                       <Link

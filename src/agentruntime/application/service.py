@@ -365,21 +365,37 @@ class ApplicationService:
     async def list_workflows(
         self,
         *,
+        search: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[WorkflowVersionSummary]:
         """List registered immutable workflow versions in deterministic order."""
         bounded_limit = max(1, min(limit, self.config.max_page_size))
         bounded_offset = max(0, offset)
+        clauses: list[str] = []
+        params: list[Any] = []
+        term = search.strip() if search is not None else ""
+        if term:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_pattern = f"%{escaped}%"
+            clauses.append(
+                "(LOWER(name) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(workflow_version_id) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(definition_hash) LIKE LOWER(?) ESCAPE '\\')"
+            )
+            params.extend((like_pattern, like_pattern, like_pattern))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend((bounded_limit, bounded_offset))
         rows = await self.persistence.db.fetch_all(
-            """
+            f"""
             SELECT workflow_version_id, name, version, definition_hash,
                    canonical_definition, created_at
             FROM workflow_versions
+            {where_sql}
             ORDER BY created_at DESC, workflow_version_id ASC
             LIMIT ? OFFSET ?
             """,
-            (bounded_limit, bounded_offset),
+            tuple(params),
         )
         out: list[WorkflowVersionSummary] = []
         for row in rows:
@@ -396,6 +412,27 @@ class ApplicationService:
                 )
             )
         return out
+
+    async def count_workflows(self, *, search: str | None = None) -> int:
+        """Return total registered workflow versions matching optional ``search``."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        term = search.strip() if search is not None else ""
+        if term:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_pattern = f"%{escaped}%"
+            clauses.append(
+                "(LOWER(name) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(workflow_version_id) LIKE LOWER(?) ESCAPE '\\' "
+                "OR LOWER(definition_hash) LIKE LOWER(?) ESCAPE '\\')"
+            )
+            params.extend((like_pattern, like_pattern, like_pattern))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = await self.persistence.db.fetch_one(
+            f"SELECT COUNT(*) AS cnt FROM workflow_versions {where_sql}",
+            tuple(params),
+        )
+        return int(row["cnt"]) if row is not None else 0
 
     async def get_workflow(self, identifier: str) -> WorkflowVersion:
         """Fetch a workflow version by ``workflow_version_id`` or latest by ``name``."""
@@ -635,6 +672,53 @@ class ApplicationService:
                 )
             )
         return out
+
+    async def count_runs(
+        self,
+        *,
+        status: RunStatus | None = None,
+        workflow_name: str | None = None,
+    ) -> int:
+        """Return total persisted runs matching the provided filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("r.status = ?")
+            params.append(status.value)
+        if workflow_name is not None:
+            clauses.append("wv.name = ?")
+            params.append(workflow_name)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT COUNT(*) AS cnt
+            FROM runs r
+            JOIN workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id
+            {where_sql}
+        """
+        row = await self.persistence.db.fetch_one(sql, tuple(params))
+        return int(row["cnt"]) if row is not None else 0
+
+    async def count_approvals(
+        self,
+        *,
+        run_id: str | None = None,
+        status: ApprovalStatus | None = None,
+    ) -> int:
+        """Return total approval requests matching the provided filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = await self.persistence.db.fetch_one(
+            f"SELECT COUNT(*) AS cnt FROM approval_requests {where_sql}",
+            tuple(params),
+        )
+        return int(row["cnt"]) if row is not None else 0
 
     async def inspect_run(self, run_id: str, *, redact: bool = True) -> DetailedRunInspection:
         """Read-only detailed inspection of ``run_id`` (safe in read-only mode)."""
