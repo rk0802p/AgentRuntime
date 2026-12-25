@@ -1038,6 +1038,25 @@ def _build_app() -> Any:
     # Local REST API server
     # ------------------------------------------------------------------
 
+    def _load_api_credentials() -> list[ApiTokenCredential]:
+        creds: list[ApiTokenCredential] = []
+        op_token = os.environ.get("AGENTRUNTIME_OPERATOR_TOKEN")
+        ex_token = os.environ.get("AGENTRUNTIME_EXECUTOR_TOKEN")
+        rd_token = os.environ.get("AGENTRUNTIME_READER_TOKEN")
+        if op_token:
+            creds.append(
+                ApiTokenCredential(token=op_token, role=ApiRole.OPERATOR, actor_id="local-operator")
+            )
+        if ex_token:
+            creds.append(
+                ApiTokenCredential(token=ex_token, role=ApiRole.EXECUTOR, actor_id="local-executor")
+            )
+        if rd_token:
+            creds.append(
+                ApiTokenCredential(token=rd_token, role=ApiRole.READER, actor_id="local-reader")
+            )
+        return creds
+
     @app.command("serve")
     def serve_cmd(
         db: Annotated[Path, typer.Option("--db", help="SQLite database path.")] = (
@@ -1060,22 +1079,7 @@ def _build_app() -> Any:
             )
             raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE)) from None
 
-        creds: list[ApiTokenCredential] = []
-        op_token = os.environ.get("AGENTRUNTIME_OPERATOR_TOKEN")
-        ex_token = os.environ.get("AGENTRUNTIME_EXECUTOR_TOKEN")
-        rd_token = os.environ.get("AGENTRUNTIME_READER_TOKEN")
-        if op_token:
-            creds.append(
-                ApiTokenCredential(token=op_token, role=ApiRole.OPERATOR, actor_id="local-operator")
-            )
-        if ex_token:
-            creds.append(
-                ApiTokenCredential(token=ex_token, role=ApiRole.EXECUTOR, actor_id="local-executor")
-            )
-        if rd_token:
-            creds.append(
-                ApiTokenCredential(token=rd_token, role=ApiRole.READER, actor_id="local-reader")
-            )
+        creds = _load_api_credentials()
         if not creds:
             emit_error(
                 "AUTH_NOT_CONFIGURED",
@@ -1087,6 +1091,59 @@ def _build_app() -> Any:
         api_cfg = ApiConfiguration(host=host, port=port, credentials=tuple(creds))
         svc = ApplicationService(RuntimeConfiguration(database=db))
         fastapi_app = create_app(svc, api_config=api_cfg, manage_service_lifecycle=True)
+        uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
+
+    @app.command("studio")
+    def studio_cmd(
+        db: Annotated[Path, typer.Option("--db", help="SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        host: Annotated[str, typer.Option("--host", help="Bind host (default loopback).")] = (
+            "127.0.0.1"
+        ),
+        port: Annotated[int, typer.Option("--port", help="Bind port.")] = 8000,
+        dist_dir: Annotated[
+            Path,
+            typer.Option("--dist-dir", help="Path to built Studio dist directory."),
+        ] = Path("studio") / "dist",
+    ) -> None:
+        """Serve the REST API and prebuilt Studio SPA from one local origin."""
+        try:
+            import uvicorn
+
+            from agentruntime.api.app import create_app
+        except ImportError as exc:
+            emit_error(
+                "OPTIONAL_DEPENDENCY_MISSING",
+                f"API extra not installed ({exc}). Install with: pip install agentruntime[api]",
+            )
+            raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE)) from None
+
+        if not dist_dir.is_dir() or not (dist_dir / "index.html").is_file():
+            emit_error(
+                "STUDIO_DIST_MISSING",
+                f"Prebuilt Studio assets not found at '{dist_dir}'. "
+                "Build them with 'cd studio && npm run build' or pass --dist-dir.",
+            )
+            raise typer.Exit(code=int(ExitCode.NOT_FOUND))
+
+        creds = _load_api_credentials()
+        if not creds:
+            emit_error(
+                "AUTH_NOT_CONFIGURED",
+                "Configure at least one token env var: AGENTRUNTIME_OPERATOR_TOKEN, "
+                "AGENTRUNTIME_EXECUTOR_TOKEN, or AGENTRUNTIME_READER_TOKEN (min 16 chars).",
+            )
+            raise typer.Exit(code=int(ExitCode.INVALID_USAGE))
+
+        api_cfg = ApiConfiguration(host=host, port=port, credentials=tuple(creds))
+        svc = ApplicationService(RuntimeConfiguration(database=db))
+        fastapi_app = create_app(
+            svc,
+            api_config=api_cfg,
+            manage_service_lifecycle=True,
+            studio_dist_dir=dist_dir,
+        )
         uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
 
     return app

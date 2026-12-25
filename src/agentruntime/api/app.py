@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from agentruntime import __version__
 from agentruntime.api.auth import ApiAuthError, AuthPrincipal, authenticate_request
@@ -49,6 +50,7 @@ from agentruntime.models.approval import ApprovalStatus
 from agentruntime.models.execution import RunStatus
 from agentruntime.models.workflow import WorkflowDefinition
 from agentruntime.replay.models import ReplayMode
+from agentruntime.security.filesystem import FilesystemGuard
 
 
 def _request_id(request: Request) -> str:
@@ -96,6 +98,7 @@ def create_app(
     *,
     api_config: ApiConfiguration | None = None,
     manage_service_lifecycle: bool = True,
+    studio_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Create a FastAPI app backed by a single shared ``ApplicationService``."""
     cfg = api_config if api_config is not None else ApiConfiguration()
@@ -827,5 +830,56 @@ def create_app(
             )
             for t in service.list_tools()
         ]
+
+    if studio_dist_dir is not None:
+        resolved_root = studio_dist_dir.resolve()
+        index_html = resolved_root / "index.html"
+        if not resolved_root.is_dir() or not index_html.is_file():
+            raise ValueError(
+                f"studio_dist_dir '{studio_dist_dir}' must be a directory containing index.html."
+            )
+        static_guard = FilesystemGuard((str(resolved_root),), allow_write=False)
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_studio(full_path: str, request: Request) -> Response:
+            # Never shadow unknown API paths with the SPA HTML shell.
+            if full_path == "api" or full_path.startswith("api/"):
+                return JSONResponse(
+                    status_code=404,
+                    content=error_envelope(
+                        code="NOT_FOUND",
+                        message="API endpoint not found.",
+                        request_id=_request_id(request),
+                    ),
+                )
+            if not full_path:
+                return FileResponse(index_html)
+            try:
+                candidate = static_guard.resolve_and_validate(
+                    str(resolved_root / full_path),
+                    for_write=False,
+                )
+            except Exception:
+                return JSONResponse(
+                    status_code=404,
+                    content=error_envelope(
+                        code="NOT_FOUND",
+                        message="Static asset not found.",
+                        request_id=_request_id(request),
+                    ),
+                )
+            if candidate.is_file():
+                return FileResponse(candidate)
+            # Only extensionless paths fall back to SPA index.html.
+            if "." not in Path(full_path).name:
+                return FileResponse(index_html)
+            return JSONResponse(
+                status_code=404,
+                content=error_envelope(
+                    code="NOT_FOUND",
+                    message="Static asset not found.",
+                    request_id=_request_id(request),
+                ),
+            )
 
     return app

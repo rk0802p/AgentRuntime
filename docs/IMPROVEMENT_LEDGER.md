@@ -72,3 +72,10 @@ Classification legend:
 - **`LIM-004` (DAG-only / sequential multi-tool) → Class C (incrementally addressable):** Safe parallel read-only tool execution and bounded control flow can be evaluated independently.
 - **`LIM-005` / `LIM-006` → Truly Fundamental (Class E).**
 - **`LIM-008` / `LIM-009` → Genuine External Blockers (Class F).**
+
+
+## Cycle 8 Resolved Item (`IMP-022`)
+
+| ID | Class | Area | Problem | Evidence | Severity | Decision | Status | Regression Tests |
+|---|---|---|---|---|---|---|---|---|
+| IMP-022 | B | API / CLI / Distribution (`LIM-010`) | Studio required running two separate servers (FastAPI + Vite dev/preview) and configuring CORS. | `src/agentruntime/api/app.py`, `src/agentruntime/cli/main.py` | Medium | Add optional `studio_dist_dir` same-origin static serving to `create_app()` guarded by `FilesystemGuard`, plus `agentruntime studio` CLI command sharing `_load_api_credentials()`. Keeps Node.js optional for core runtime users. | Resolved | `test_studio_static_serving_spa_fallback_and_headers`, `test_studio_dist_dir_requires_index_html`, `test_cli_studio_missing_dist_dir_fails_cleanly` (PASS) |
