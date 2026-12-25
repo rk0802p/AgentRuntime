@@ -51,3 +51,24 @@ Classification legend:
 | LIM-008 | F | AI Providers | Live `GeminiProvider` verification | Requires operator-supplied `GEMINI_API_KEY` (unavailable offline). |
 | LIM-009 | F | Accessibility | Manual screen-reader audit (NVDA/VoiceOver) | Requires interactive assistive-technology review beyond automated DOM/unit checks. |
 | LIM-010 | D | Distribution | Studio & `examples/` kept in source checkout | Preserves minimal Python wheel (~211 KB) without making Node.js mandatory for core runtime users. |
+
+
+---
+
+## Cycle 7 Resolved Items & Reassessment (`IMP-018`–`IMP-021`)
+
+| ID | Class | Area | Problem | Evidence | Severity | Decision | Status | Regression Tests |
+|---|---|---|---|---|---|---|---|---|
+| IMP-018 | A | Security (`evaluator.py`) | `_iter_path_arguments()` returned `[]` silently when nesting exceeded `max_depth=16` (fail-open bypass). | `src/agentruntime/security/evaluator.py` | High | Raise internal `_PathInspectionDepthError` and return `False` (fail-closed) when `allowed_roots` is set. | Resolved | `test_allowed_roots_fails_closed_when_nesting_exceeds_max_depth` (PASS) |
+| IMP-019 | A | API Security (`configuration.py`) | `ApiConfiguration` allowed duplicate bearer token strings across credentials. | `src/agentruntime/application/configuration.py` | Medium | Reject duplicate token strings eagerly in `ApiConfiguration.__post_init__()`. | Resolved | `test_api_configuration_rejects_duplicate_tokens`, `test_token_expiry_handles_non_utc_offset_and_does_not_leak_secret` (PASS) |
+| IMP-020 | A | Persistence (`database.py`) | `restore_from()` left stale `-wal`/`-shm` sidecars; `prune_terminal_runs()` selected candidates outside tx. | `src/agentruntime/persistence/database.py` | High | Unlink stale `-wal`/`-shm` under `DatabaseOwnerLock`; run prune `SELECT` + `DELETE` in one `BEGIN IMMEDIATE` tx. | Resolved | `test_restore_from_removes_stale_wal_and_shm_sidecars`, `test_prune_terminal_runs_retires_idempotency_for_pruned_only` (PASS) |
+| IMP-021 | A | Studio UX (`client.ts`, `hooks.ts`, pages) | `useWorkflowsQuery`/`useRunsQuery` ignored `listWorkflowsPage`/`listRunsPage`; `parseTotalCountHeader` truncated `"12.5"` to `12`. | `studio/src/lib/api/client.ts`, `studio/src/lib/query/hooks.ts`, `WorkflowsPage.tsx`, `RunsPage.tsx` | Medium | Wire paged helpers + `totalCount` into both pages; validate header with `/^\d+$/` + `Number.isSafeInteger()`. | Resolved | Studio `49 passed`, `format`, `lint`, `tsc`, `vite build` (PASS) |
+
+### Reassessed Limitation Classifications
+- **`LIM-003` (JSON-only workflows) → Reassessed to Class B (addressable):** Optional safe YAML loading (strict duplicate-key rejection, size/depth/alias bounds, no Python object construction, canonical JSON hashing) is feasible while keeping JSON canonical.
+- **`LIM-007` (Buffered OTel loss on crash) → Reassessed to Class B/E:** Losing an *in-flight* unbuffered span is fundamental (Class E), but durable local telemetry export/storage is an addressable Class B trade-off.
+- **`LIM-010` (Studio in source checkout) → Reassessed to Class B (addressable):** Keeping the core Python wheel minimal as default is preserved while adding an optional `agentruntime studio` static-serving command.
+- **`LIM-001` (Single executor process per SQLite DB) → Preserved Class D default:** Single *process* does not inherently require a single logical active run in memory (candidate for future architectural investigation).
+- **`LIM-004` (DAG-only / sequential multi-tool) → Class C (incrementally addressable):** Safe parallel read-only tool execution and bounded control flow can be evaluated independently.
+- **`LIM-005` / `LIM-006` → Truly Fundamental (Class E).**
+- **`LIM-008` / `LIM-009` → Genuine External Blockers (Class F).**

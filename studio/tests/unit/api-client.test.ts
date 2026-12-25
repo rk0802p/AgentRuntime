@@ -200,4 +200,40 @@ describe("createApiClient", () => {
       "/api/v1/runs?limit=10&offset=20&status=waiting_reconciliation&workflow_name=data_quality_agent",
     );
   });
+
+  it("parses X-Total-Count headers strictly without fabricating invalid totals", async () => {
+    const { parseTotalCountHeader } = await import("@/lib/api/client");
+    expect(parseTotalCountHeader(new Headers({ "X-Total-Count": "42" }))).toBe(42);
+    expect(parseTotalCountHeader(new Headers({ "X-Total-Count": "0" }))).toBe(0);
+    expect(parseTotalCountHeader(new Headers())).toBeNull();
+    expect(parseTotalCountHeader(new Headers({ "X-Total-Count": "-1" }))).toBeNull();
+    expect(parseTotalCountHeader(new Headers({ "X-Total-Count": "12.5" }))).toBeNull();
+    expect(parseTotalCountHeader(new Headers({ "X-Total-Count": "abc" }))).toBeNull();
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Total-Count": "17" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Total-Count": "bad" },
+        }),
+      );
+    const client = createApiClient({ fetchImpl: fetchMock });
+
+    const page1 = await client.listWorkflowsPage({ limit: 5, offset: 0, search: "alpha" });
+    expect(page1).toEqual({ items: [], totalCount: 17 });
+    const page2 = await client.listRunsPage({
+      limit: 5,
+      offset: 0,
+      status: null,
+      workflowName: null,
+    });
+    expect(page2).toEqual({ items: [], totalCount: null });
+  });
 });

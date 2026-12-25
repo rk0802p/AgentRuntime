@@ -70,10 +70,18 @@ _PATH_ARGUMENT_KEYS: frozenset[str] = frozenset(
 )
 
 
+class _PathInspectionDepthError(Exception):
+    """Raised when argument nesting exceeds safe ``allowed_roots`` inspection depth."""
+
+
 def _iter_path_arguments(value: Any, *, depth: int = 0, max_depth: int = 16) -> list[str]:
-    """Collect string values bound to path-like keys, including nested mappings/lists."""
+    """Collect string values bound to path-like keys, including nested mappings/lists.
+
+    Raises ``_PathInspectionDepthError`` if nesting exceeds ``max_depth`` so
+    ``allowed_roots`` checks fail closed instead of silently skipping deep paths.
+    """
     if depth > max_depth:
-        return []
+        raise _PathInspectionDepthError(f"Argument nesting depth exceeded max_depth={max_depth}.")
     found: list[str] = []
     if isinstance(value, Mapping):
         for key, item in value.items():
@@ -118,8 +126,13 @@ def _rule_matches(rule: PolicyRule, request: AuthorizationRequest) -> bool:
             return False
     if rule.allowed_roots:
         # Any path-like argument (top-level or nested) must resolve inside allowed_roots.
+        # Deeply nested structures exceeding inspection depth fail closed.
+        try:
+            path_args = _iter_path_arguments(request.arguments)
+        except _PathInspectionDepthError:
+            return False
         guard = FilesystemGuard(rule.allowed_roots, allow_write=True)
-        for path_arg in _iter_path_arguments(request.arguments):
+        for path_arg in path_args:
             try:
                 guard.resolve_and_validate(path_arg, for_write=True)
             except Exception:

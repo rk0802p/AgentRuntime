@@ -310,6 +310,13 @@ class SQLiteDatabase:
                             details={"target_path": str(dst)},
                         )
                     await backup_db.backup_to(tmp_path)
+                    # Clear stale WAL/SHM sidecar files before/alongside atomic replace
+                    # so SQLite cannot replay frames from the replaced database onto the
+                    # restored snapshot on next open.
+                    for suffix in ("-wal", "-shm"):
+                        sidecar = dst.with_name(f"{dst.name}{suffix}")
+                        with suppress(OSError):
+                            sidecar.unlink(missing_ok=True)
                     os.replace(tmp_path, dst)
                     return dst
                 except BaseException:
@@ -338,30 +345,31 @@ class SQLiteDatabase:
         Only ``succeeded``, ``failed``, and ``cancelled`` runs are eligible.
         Active, pending, waiting, cancelling, and ``unknown_outcome`` runs are
         never pruned. Foreign keys remain enabled throughout the transaction.
+
+        Retention contract: pruning a terminal run intentionally retires its
+        ``run_submissions`` idempotency key and ``operation_ledger`` rows. Callers
+        must choose ``older_than_days`` longer than their idempotency replay window.
         """
         if older_than_days < 0:
             raise ValueError("older_than_days must be >= 0.")
         cutoff_iso = (utc_now() - timedelta(days=older_than_days)).isoformat()
-        rows = await self.fetch_all(
-            """
+        candidate_sql = """
             SELECT run_id FROM runs
             WHERE status IN ('succeeded', 'failed', 'cancelled')
               AND COALESCE(finished_at, updated_at) < ?
             ORDER BY COALESCE(finished_at, updated_at) ASC
-            """,
-            (cutoff_iso,),
-        )
-        run_ids = tuple(str(r["run_id"]) for r in rows)
-        if dry_run or not run_ids:
+            """
+        if dry_run:
+            rows = await self.fetch_all(candidate_sql, (cutoff_iso,))
+            run_ids = tuple(str(r["run_id"]) for r in rows)
             return PruneReport(
-                dry_run=dry_run,
+                dry_run=True,
                 cutoff_iso=cutoff_iso,
                 candidate_run_ids=run_ids,
                 deleted_runs=0,
                 deleted_child_rows=0,
             )
 
-        placeholders = ", ".join("?" for _ in run_ids)
         # Child tables with ON DELETE RESTRICT referencing runs/step_runs/execution_events.
         restrict_tables = (
             "checkpoints",
@@ -376,7 +384,20 @@ class SQLiteDatabase:
             "step_runs",
         )
         deleted_child_rows = 0
+        deleted_runs = 0
         async with self.transaction() as conn:
+            async with conn.execute(candidate_sql, (cutoff_iso,)) as cur:
+                fetched_rows = await cur.fetchall()
+            run_ids = tuple(str(r["run_id"]) for r in fetched_rows)
+            if not run_ids:
+                return PruneReport(
+                    dry_run=False,
+                    cutoff_iso=cutoff_iso,
+                    candidate_run_ids=(),
+                    deleted_runs=0,
+                    deleted_child_rows=0,
+                )
+            placeholders = ", ".join("?" for _ in run_ids)
             for table in restrict_tables:
                 cur = await conn.execute(
                     f"DELETE FROM {table} WHERE run_id IN ({placeholders})",
@@ -385,7 +406,8 @@ class SQLiteDatabase:
                 if cur.rowcount and cur.rowcount > 0:
                     deleted_child_rows += int(cur.rowcount)
             cur = await conn.execute(
-                f"DELETE FROM runs WHERE run_id IN ({placeholders})",
+                f"DELETE FROM runs WHERE run_id IN ({placeholders}) "
+                "AND status IN ('succeeded', 'failed', 'cancelled')",
                 run_ids,
             )
             deleted_runs = int(cur.rowcount) if cur.rowcount and cur.rowcount > 0 else 0

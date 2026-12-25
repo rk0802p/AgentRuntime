@@ -52,8 +52,12 @@ export function parseTotalCountHeader(headers: Headers): number | null {
   if (!raw) {
     return null;
   }
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 export interface PagedList<T> {

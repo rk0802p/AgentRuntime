@@ -88,6 +88,11 @@ class ApiConfiguration:
             raise ValueError("max_request_bytes must be >= 1024.")
         if not (1 <= self.max_page_size <= 1000):
             raise ValueError("max_page_size must be between 1 and 1000.")
+        seen_tokens: set[str] = set()
+        for cred in self.credentials:
+            if cred.token in seen_tokens:
+                raise ValueError("Duplicate API token configured in ApiConfiguration.")
+            seen_tokens.add(cred.token)
 
 
 @dataclass(frozen=True, slots=True)

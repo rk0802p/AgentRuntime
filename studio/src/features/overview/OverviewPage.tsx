@@ -52,7 +52,7 @@ function OverviewContent() {
 
   const metrics = metricsQuery.data;
   const status = statusQuery.data;
-  const recentRuns = recentRunsQuery.data ?? [];
+  const recentRuns = recentRunsQuery.data?.items ?? [];
 
   const attentionCount = metrics
     ? metrics.runs_waiting_approval + metrics.runs_waiting_reconciliation

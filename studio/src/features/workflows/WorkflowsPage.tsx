@@ -21,7 +21,8 @@ function WorkflowsContent() {
     offset,
     search: trimmedSearch || null,
   });
-  const workflows = useMemo(() => query.data ?? [], [query.data]);
+  const workflows = useMemo(() => query.data?.items ?? [], [query.data]);
+  const totalCount = query.data?.totalCount ?? null;
 
   return (
     <div className="space-y-4">
@@ -148,6 +149,7 @@ function WorkflowsContent() {
             offset={offset}
             limit={limit}
             itemCount={workflows.length}
+            totalCount={totalCount}
             onChangeOffset={setOffset}
             disabled={query.isFetching}
           />
