@@ -1,15 +1,15 @@
 {
   "benchmark_version": "1.0.0",
-  "git_commit": "ee11a28d2901331ed34734aeb390e90899804373",
-  "git_dirty": true,
+  "git_commit": "1df7554b3800ced42dffc4584a4c4f77b156b4a6",
+  "git_dirty": false,
   "os": "Windows-10-10.0.26300-SP0",
   "python": "3.11.9",
   "cpu_count_logical": 12,
   "ram_total_mb": 7520.2,
-  "ram_available_mb": 766.2,
+  "ram_available_mb": 1201.2,
   "sqlite_mode": "WAL + synchronous=FULL + foreign_keys=ON",
-  "initial_rss_mb": 47.28,
+  "initial_rss_mb": 46.98,
   "note": "Local CPU-only benchmark. Warm lightweight scenarios run n=30 (p95 reported). Expensive scenarios run smaller explicitly labeled samples (p95 omitted).",
-  "peak_main_rss_mb": 54.58,
-  "peak_traced_python_kb": 612.6
+  "peak_main_rss_mb": 54.38,
+  "peak_traced_python_kb": 611.8
 }

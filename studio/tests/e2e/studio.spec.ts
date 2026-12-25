@@ -45,7 +45,7 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
 
     // 1. Navigate to Workflows -> open studio_diamond_dag detail view.
     await page.getByRole("link", { name: "Workflows" }).click();
-    await expect(page.getByText("studio_diamond_dag")).toBeVisible();
+    await expect(page.getByRole("link", { name: "studio_diamond_dag" }).first()).toBeVisible();
     await page.getByRole("link", { name: "studio_diamond_dag" }).first().click();
 
     await expect(page.getByText("Static definition view")).toBeVisible();

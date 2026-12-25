@@ -23,7 +23,10 @@
 | Studio typecheck | `npm run typecheck` (`tsc -b --noEmit`) | `0` errors | `0` |
 | Studio unit & component tests | `npm run test` (Vitest) | **`48 passed`** across `8` test files in `3.68s` | `0` |
 | Studio production build | `npm run build` (`vite build`) | Built in `816ms` (`112.78 kB` gzip entry) | `0` |
-| Studio E2E (baseline from 14C) | Playwright `msedge` (`studio.spec.ts`, `stage14c-operations.spec.ts`) | `2 passed` (live FastAPI + built `dist/`) | `0` |
+| Studio E2E (Stage 14D build) | Playwright `msedge` (`studio.spec.ts`, `stage14c-operations.spec.ts`) | **`2 passed` in `10.0s`** (live FastAPI + Stage 14D built `dist/`) | `0` |
+| Live demo server (`scripts/run_demo.py`) | Loopback guard, ephemeral tokens, seeded workflows, replay, approve, resume, `202` idempotent submit, reader `403`, re-decide `409` | **All assertions passed** | `0` |
+| Recovery / security / Stage 14C API | `uv run pytest -q tests/integration/test_stage14c_api.py tests/recovery/ tests/security/ -m "not live"` | **`35 passed` in `29.47s`** | `0` |
+| Clean-commit runtime benchmarks | `uv run python benchmarks/runner.py` on `1df7554` (`dirty: False`) | 9 scenarios recorded (`docs/FINAL_BENCHMARKS.md`) | `0` |
 
 ## 2. Packaging Hygiene Inspection
 
