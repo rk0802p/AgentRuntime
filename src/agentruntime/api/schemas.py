@@ -104,7 +104,7 @@ class RunSubmitRequest(BaseModel):
         default=False,
         description=(
             "When false (default), durably persists the run and returns 202 Accepted. "
-            "When true, executes synchronously within the single active runtime slot."
+            "When true, executes within the bounded max_active_runs engine pool."
         ),
     )
 

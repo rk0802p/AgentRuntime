@@ -879,6 +879,71 @@ class ApplicationService:
             "event_count": len(inspection.events),
         }
 
+    async def list_run_spans(
+        self,
+        run_id: str,
+        *,
+        step_id: str | None = None,
+        name: str | None = None,
+        status: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Query persisted completed spans for ``run_id`` with honest completeness status."""
+        inspection = await self.inspect_run(run_id, redact=True)
+        store = (
+            self._observability.tracer.sqlite_span_store
+            if self._observability is not None
+            else None
+        )
+        trace_ids = [
+            str(seg["trace_id"]) for seg in inspection.trace_segments if seg.get("trace_id")
+        ]
+        bounded_limit = max(1, min(limit, self.config.max_page_size))
+        bounded_offset = max(0, offset)
+        if store is None:
+            return {
+                "run_id": run_id,
+                "telemetry_completeness": "not_configured",
+                "total_matching": 0,
+                "offset": bounded_offset,
+                "limit": bounded_limit,
+                "spans": [],
+                "note": (
+                    "Server-side SQLite span storage is not enabled. "
+                    "Authoritative execution events remain available via /events."
+                ),
+            }
+        spans, total = store.query_spans(
+            run_id=run_id,
+            trace_ids=trace_ids,
+            step_id=step_id,
+            name=name,
+            status=status,
+            offset=bounded_offset,
+            limit=bounded_limit,
+        )
+        has_resumed = any(bool(seg.get("is_resumed")) for seg in inspection.trace_segments)
+        non_terminal = inspection.status.value not in {"succeeded", "failed", "cancelled"}
+        if total == 0:
+            completeness = "segments_only"
+        elif non_terminal or has_resumed or store.error_count > 0:
+            completeness = "potentially_incomplete"
+        else:
+            completeness = "recorded_complete"
+        return {
+            "run_id": run_id,
+            "telemetry_completeness": completeness,
+            "total_matching": total,
+            "offset": bounded_offset,
+            "limit": bounded_limit,
+            "spans": spans,
+            "note": (
+                "Contains completed and persisted spans only; unfinished in-flight spans "
+                "from abrupt terminations are never fabricated."
+            ),
+        }
+
     async def replay_run(
         self,
         run_id: str,

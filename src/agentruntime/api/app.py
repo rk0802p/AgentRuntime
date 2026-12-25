@@ -689,6 +689,28 @@ def create_app(
     ) -> dict[str, Any]:
         return await service.get_run_trace(run_id)
 
+    @app.get("/api/v1/runs/{run_id}/spans", tags=["observability"])
+    async def list_run_spans(
+        run_id: str,
+        response: Response,
+        step_id: str | None = Query(default=None, max_length=128),
+        name: str | None = Query(default=None, max_length=128),
+        status: str | None = Query(default=None, max_length=64),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=cfg.max_page_size),
+        _principal: AuthPrincipal = Depends(require_reader),
+    ) -> dict[str, Any]:
+        payload = await service.list_run_spans(
+            run_id,
+            step_id=step_id,
+            name=name,
+            status=status,
+            offset=offset,
+            limit=limit,
+        )
+        response.headers["X-Total-Count"] = str(payload["total_matching"])
+        return payload
+
     @app.get("/api/v1/runs/{run_id}/metrics", tags=["observability"])
     async def get_run_metrics(
         run_id: str,

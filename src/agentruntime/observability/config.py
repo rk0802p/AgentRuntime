@@ -16,6 +16,7 @@ class TraceExporterKind(StrEnum):
     LOCAL_JSON = "local_json"
     CONSOLE = "console"
     IN_MEMORY = "in_memory"
+    SQLITE_DURABLE = "sqlite_durable"
 
 
 class RecordingPolicy(StrEnum):
@@ -38,6 +39,11 @@ class TelemetryConfig(FrozenContract):
     environment: str = Field(default="local", min_length=1, max_length=64)
     trace_exporter: TraceExporterKind = TraceExporterKind.NONE
     export_path: str | None = None
+    telemetry_db_path: str | None = None
+    max_file_bytes: int | None = Field(default=None, ge=1024)
+    max_backup_files: int = Field(default=3, ge=0, le=50)
+    max_stored_spans: int = Field(default=50_000, ge=1, le=5_000_000)
+    durable_fsync: bool = False
     metrics_enabled: bool = True
     record_sensitive_payloads: bool = False
     recording_policy: RecordingPolicy = RecordingPolicy.FULL_STRUCTURED
