@@ -627,7 +627,12 @@ async def test_hierarchical_concurrency_bounds_nested_tool_calls_without_deadloc
     ) as svc:
         svc.providers.register("fake", _ParallelBatchProvider(("t1", "t2", "t3")))
         for name in ("t1", "t2", "t3"):
-            svc.tools.register(name, _make_tool(name), side_effect=SideEffectCategory.READ_ONLY)
+            svc.tools.register(
+                name,
+                _make_tool(name),
+                side_effect=SideEffectCategory.READ_ONLY,
+                parallel_safe=True,
+            )
         r1, r2 = await asyncio.gather(svc.run(wf), svc.run(wf))
         assert r1.status is RunStatus.SUCCEEDED
         assert r2.status is RunStatus.SUCCEEDED

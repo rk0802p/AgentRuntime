@@ -122,11 +122,13 @@ async def test_parallel_read_only_tools_run_concurrently_and_preserve_order(
             "read_a",
             read_a,
             side_effect=SideEffectCategory.READ_ONLY,
+            parallel_safe=True,
         )
         svc.tools.register(
             "read_b",
             read_b,
             side_effect=SideEffectCategory.READ_ONLY,
+            parallel_safe=True,
         )
 
         res = await svc.run(_agent_wf("par_wf", ["read_a", "read_b"]).definition)

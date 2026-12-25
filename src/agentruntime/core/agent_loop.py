@@ -167,21 +167,40 @@ class AgentLoopRunner:
         if self._fault_hook is not None:
             self._fault_hook(boundary)
 
-    def _can_parallelize_read_only_batch(
+    def _can_parallelize_batch(
         self,
         step: StepDefinition,
         ctx: InMemoryRunContext,
         tool_calls: Sequence[ToolCallRequest],
     ) -> bool:
-        """Return True only when every tool call in the batch is trusted READ_ONLY + ALLOW."""
+        """Return True only when every tool call in the batch is explicitly safe and independent.
+
+        Requires trusted registry metadata (never inferred from tool names or model output):
+        - ``side_effect`` in ``{PURE, READ_ONLY}`` AND ``parallel_safe=True``.
+        - ``PolicyDecision.ALLOW`` for every tool call.
+        - Duplicate calls to the same tool require ``thread_safe=True``.
+        - No overlapping ``resource_keys`` or shared ``concurrency_group``.
+        """
         if not self._parallel_tool_calls or len(tool_calls) < 2:
             return False
+        seen_tools: set[str] = set()
+        seen_resources: set[str] = set()
+        seen_groups: set[str] = set()
         for tc in tool_calls:
             try:
                 entry = self._tools.get(tc.tool_name)
+                arg_hash = sha256_hex(tc.arguments)
             except Exception:
                 return False
-            if entry.side_effect is not SideEffectCategory.READ_ONLY:
+            if entry.side_effect not in {SideEffectCategory.PURE, SideEffectCategory.READ_ONLY}:
+                return False
+            if not entry.parallel_safe:
+                return False
+            if entry.name in seen_tools and not entry.thread_safe:
+                return False
+            if any(rk in seen_resources for rk in entry.resource_keys):
+                return False
+            if entry.concurrency_group is not None and entry.concurrency_group in seen_groups:
                 return False
             eval_res = self._evaluator.evaluate(
                 AuthorizationRequest(
@@ -192,13 +211,41 @@ class AgentLoopRunner:
                     handler_version=entry.version,
                     side_effect=entry.side_effect,
                     arguments=tc.arguments,
-                    argument_hash=sha256_hex(tc.arguments),
+                    argument_hash=arg_hash,
                     workflow_allowed_tools=step.allowed_tools,
                 )
             )
             if eval_res.decision is not PolicyDecision.ALLOW:
                 return False
+            seen_tools.add(entry.name)
+            seen_resources.update(entry.resource_keys)
+            if entry.concurrency_group is not None:
+                seen_groups.add(entry.concurrency_group)
         return True
+
+    def _preflight_batch_repeats(
+        self,
+        tool_calls: Sequence[ToolCallRequest],
+        *,
+        last_tool_sig: str | None,
+        repeated_count: int,
+        max_repeated: int,
+    ) -> list[tuple[str, int]] | None:
+        """Compute repeat counters; return ``None`` if any call would hit repeat limit."""
+        sig = last_tool_sig
+        count = repeated_count
+        out: list[tuple[str, int]] = []
+        for tc in tool_calls:
+            cur_sig = compute_tool_call_signature(tc.tool_name, tc.arguments)
+            if cur_sig == sig:
+                count += 1
+            else:
+                sig = cur_sig
+                count = 1
+            if count > max_repeated:
+                return None
+            out.append((cur_sig, count))
+        return out
 
     def _resolve_budget_limits(
         self,
@@ -979,40 +1026,27 @@ class AgentLoopRunner:
                     )
                     for r in pending_reqs
                 ]
-                if self._can_parallelize_read_only_batch(step, ctx, pending_tcs):
-                    # 1. Pre-flight repeated-call checks & reserve budgets in request order.
-                    sigs_and_counts: list[tuple[str, int]] = []
+                budget_now = await self._agent_repo.get_workflow_budget(ctx.run_id)
+                batch_fits_budget = budget_now is not None and (
+                    budget_now.max_tool_calls - budget_now.tool_calls_reserved
+                ) >= len(pending_reqs)
+                preflight_repeats = (
+                    self._preflight_batch_repeats(
+                        pending_tcs,
+                        last_tool_sig=last_tool_sig,
+                        repeated_count=repeated_count,
+                        max_repeated=limits.max_repeated_tool_calls,
+                    )
+                    if batch_fits_budget
+                    else None
+                )
+                if preflight_repeats is not None and self._can_parallelize_batch(
+                    step, ctx, pending_tcs
+                ):
+                    # 1. Reserve budgets strictly in request order (verified to fit whole batch).
+                    sigs_and_counts = preflight_repeats
+                    last_tool_sig, repeated_count = sigs_and_counts[-1]
                     for req_rec in pending_reqs:
-                        sig = compute_tool_call_signature(req_rec.tool_name, req_rec.arguments)
-                        if sig == last_tool_sig:
-                            repeated_count += 1
-                        else:
-                            last_tool_sig = sig
-                            repeated_count = 1
-                        if repeated_count > limits.max_repeated_tool_calls:
-                            await self._agent_repo.update_session_state(
-                                session_id=session.session_id,
-                                run_id=ctx.run_id,
-                                step_id=step.id,
-                                step_run_id=step_exec.step_run_id,
-                                correlation_id=ctx.run_context.correlation_id,
-                                status="budget_exceeded",
-                                terminal_error={"code": "REPEATED_TOOL_CALL_LIMIT"},
-                                event_type=EventType.AGENT_STOPPED,
-                                event_payload={
-                                    "session_id": session.session_id,
-                                    "reason": "REPEATED_TOOL_CALL_LIMIT",
-                                    "tool_name": req_rec.tool_name,
-                                    "repeated_count": repeated_count,
-                                },
-                                now=self._clock.now(),
-                            )
-                            raise BudgetError(
-                                f"Repeated tool-call limit ({limits.max_repeated_tool_calls}) "
-                                f"exceeded for '{req_rec.tool_name}'.",
-                                code="REPEATED_TOOL_CALL_LIMIT",
-                            )
-                        sigs_and_counts.append((sig, repeated_count))
                         await self._agent_repo.reserve_tool_call_budget(
                             session_id=session.session_id,
                             run_id=ctx.run_id,
@@ -1022,14 +1056,25 @@ class AgentLoopRunner:
                             logical_operation_id=req_rec.logical_operation_id,
                             now=self._clock.now(),
                         )
-                    # 2. Dispatch eligible READ_ONLY + ALLOW tools concurrently with a bound.
+                    # 2. Dispatch eligible tools concurrently under batch + per-tool + global caps.
                     sem = asyncio.Semaphore(self._max_parallel_tool_calls)
+                    per_tool_sems: dict[str, asyncio.Semaphore] = {}
+                    for tc in pending_tcs:
+                        tool_meta = self._tools.get(tc.tool_name)
+                        if (
+                            tool_meta.max_concurrency is not None
+                            and tc.tool_name not in per_tool_sems
+                        ):
+                            per_tool_sems[tc.tool_name] = asyncio.Semaphore(
+                                tool_meta.max_concurrency
+                            )
 
                     async def _run_one(
                         req_rec: AgentToolRequestRecord,
                         tc: ToolCallRequest,
                         *,
                         _sem: asyncio.Semaphore = sem,
+                        _tool_sems: Mapping[str, asyncio.Semaphore] = per_tool_sems,
                     ) -> tuple[
                         str,
                         dict[str, Any] | None,
@@ -1038,6 +1083,7 @@ class AgentLoopRunner:
                         AgentWaitingApproval | None,
                     ]:
                         async with _sem:
+                            tool_sem = _tool_sems.get(tc.tool_name)
                             t_timeout = self._remaining_timeout(
                                 now=self._clock.now(),
                                 effective_timeout=effective_timeout,
@@ -1045,32 +1091,73 @@ class AgentLoopRunner:
                                 op_deadline=op_deadline,
                                 session_deadline=session.deadline_at,
                             )
-                            return await self._authorize_and_run_tool(
-                                step=step,
-                                ctx=ctx,
-                                tool_call=tc,
-                                logical_operation_id=req_rec.logical_operation_id,
-                                step_run_id=step_exec.step_run_id,
-                                max_result_bytes=limits.max_response_bytes,
-                                effective_timeout=t_timeout,
-                                now=self._clock.now(),
-                            )
+                            if tool_sem is None:
+                                return await self._authorize_and_run_tool(
+                                    step=step,
+                                    ctx=ctx,
+                                    tool_call=tc,
+                                    logical_operation_id=req_rec.logical_operation_id,
+                                    step_run_id=step_exec.step_run_id,
+                                    max_result_bytes=limits.max_response_bytes,
+                                    effective_timeout=t_timeout,
+                                    now=self._clock.now(),
+                                )
+                            async with tool_sem:
+                                return await self._authorize_and_run_tool(
+                                    step=step,
+                                    ctx=ctx,
+                                    tool_call=tc,
+                                    logical_operation_id=req_rec.logical_operation_id,
+                                    step_run_id=step_exec.step_run_id,
+                                    max_result_bytes=limits.max_response_bytes,
+                                    effective_timeout=t_timeout,
+                                    now=self._clock.now(),
+                                )
 
-                    batch_results = await asyncio.gather(
+                    raw_batch_results = await asyncio.gather(
                         *[
                             _run_one(req, tc)
                             for req, tc in zip(pending_reqs, pending_tcs, strict=True)
-                        ]
+                        ],
+                        return_exceptions=True,
                     )
-                    # 3. Persist results and tool messages in exact original request order.
-                    for req_rec, (sig, rep_count), (
-                        t_status,
-                        t_result,
-                        t_err_code,
-                        t_err_msg,
-                        waiting,
-                    ) in zip(pending_reqs, sigs_and_counts, batch_results, strict=True):
+                    # 3. Persist ALL completed sibling results in exact original request order
+                    #    before returning any waiting_approval or re-raising any exception.
+                    first_waiting: AgentWaitingApproval | None = None
+                    first_exc: BaseException | None = None
+                    for req_rec, (sig, rep_count), outcome in zip(
+                        pending_reqs, sigs_and_counts, raw_batch_results, strict=True
+                    ):
+                        if isinstance(outcome, BaseException):
+                            if first_exc is None:
+                                first_exc = outcome
+                            err_status = (
+                                "cancelled"
+                                if isinstance(outcome, asyncio.CancelledError)
+                                else "failed"
+                            )
+                            err_code = (
+                                "CANCELLED"
+                                if isinstance(outcome, asyncio.CancelledError)
+                                else type(outcome).__name__
+                            )
+                            await self._agent_repo.update_tool_request(
+                                tool_request=req_rec,
+                                status=err_status,
+                                error_code=err_code,
+                                error_message=redact_text(
+                                    str(outcome), extra_secrets=self._extra_secrets
+                                ),
+                                append_tool_message=err_status != "cancelled",
+                                tool_signature=sig,
+                                repeated_tool_count=rep_count,
+                                now=self._clock.now(),
+                            )
+                            continue
+                        t_status, t_result, t_err_code, t_err_msg, waiting = outcome
                         if waiting is not None:
+                            if first_waiting is None:
+                                first_waiting = waiting
                             await self._agent_repo.update_tool_request(
                                 tool_request=req_rec,
                                 status="waiting_approval",
@@ -1079,16 +1166,7 @@ class AgentLoopRunner:
                                 repeated_tool_count=rep_count,
                                 now=self._clock.now(),
                             )
-                            await self._agent_repo.update_session_state(
-                                session_id=session.session_id,
-                                run_id=ctx.run_id,
-                                step_id=step.id,
-                                step_run_id=step_exec.step_run_id,
-                                correlation_id=ctx.run_context.correlation_id,
-                                status="waiting_approval",
-                                now=self._clock.now(),
-                            )
-                            return waiting
+                            continue
                         await self._agent_repo.update_tool_request(
                             tool_request=req_rec,
                             status=t_status,
@@ -1101,6 +1179,19 @@ class AgentLoopRunner:
                             now=self._clock.now(),
                         )
                         self._fire_hook("after_tool_result")
+                    if first_exc is not None:
+                        raise first_exc
+                    if first_waiting is not None:
+                        await self._agent_repo.update_session_state(
+                            session_id=session.session_id,
+                            run_id=ctx.run_id,
+                            step_id=step.id,
+                            step_run_id=step_exec.step_run_id,
+                            correlation_id=ctx.run_context.correlation_id,
+                            status="waiting_approval",
+                            now=self._clock.now(),
+                        )
+                        return first_waiting
                     iteration += 1
                     continue
 
@@ -1372,7 +1463,70 @@ class AgentLoopRunner:
             messages.append(ModelMessage(role=MessageRole.ASSISTANT, content=assistant_text))
 
             if response.stop_reason is ModelStopReason.TOOL_CALLS:
-                for order, tc in enumerate(response.tool_calls, start=1):
+                mem_tcs = response.tool_calls
+                mem_repeats = (
+                    self._preflight_batch_repeats(
+                        mem_tcs,
+                        last_tool_sig=last_tool_sig,
+                        repeated_count=repeated_count,
+                        max_repeated=limits.max_repeated_tool_calls,
+                    )
+                    if (tool_calls + len(mem_tcs)) <= limits.max_tool_calls
+                    else None
+                )
+                if mem_repeats is not None and self._can_parallelize_batch(step, ctx, mem_tcs):
+                    last_tool_sig, repeated_count = mem_repeats[-1]
+                    tool_calls += len(mem_tcs)
+                    sem_mem = asyncio.Semaphore(self._max_parallel_tool_calls)
+
+                    async def _run_mem(
+                        order: int,
+                        tc: ToolCallRequest,
+                        *,
+                        _sem: asyncio.Semaphore = sem_mem,
+                        _iter: int = iteration,
+                    ) -> tuple[
+                        str,
+                        dict[str, Any] | None,
+                        str | None,
+                        str | None,
+                        AgentWaitingApproval | None,
+                    ]:
+                        async with _sem:
+                            op_id = _derive_tool_operation_id(session_id, _iter, order)
+                            return await self._authorize_and_run_tool(
+                                step=step,
+                                ctx=ctx,
+                                tool_call=tc,
+                                logical_operation_id=op_id,
+                                step_run_id=ctx.step_executions[step.id].step_run_id,
+                                max_result_bytes=limits.max_response_bytes,
+                                effective_timeout=effective_timeout,
+                                now=self._clock.now(),
+                            )
+
+                    mem_results = await asyncio.gather(
+                        *[_run_mem(order, tc) for order, tc in enumerate(mem_tcs, start=1)]
+                    )
+                    for tc, (_status, t_res, t_err_code, t_err_msg, _waiting) in zip(
+                        mem_tcs, mem_results, strict=True
+                    ):
+                        payload = (
+                            t_res
+                            if t_res is not None
+                            else {"error_code": t_err_code, "error_message": t_err_msg}
+                        )
+                        messages.append(
+                            ModelMessage(
+                                role=MessageRole.TOOL,
+                                content=canonical_json(payload),
+                                tool_call_id=tc.call_id,
+                                name=tc.tool_name,
+                            )
+                        )
+                    continue
+
+                for order, tc in enumerate(mem_tcs, start=1):
                     sig = compute_tool_call_signature(tc.tool_name, tc.arguments)
                     if sig == last_tool_sig:
                         repeated_count += 1
