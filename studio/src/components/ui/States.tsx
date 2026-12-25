@@ -7,7 +7,7 @@ export function Notice({
   title,
   children,
 }: {
-  tone?: "info" | "warning" | "danger";
+  tone?: "info" | "success" | "warning" | "danger";
   title?: string;
   children: ReactNode;
 }) {
@@ -16,7 +16,9 @@ export function Notice({
       ? "bg-[var(--status-danger-bg)] border-[var(--status-danger-border)] text-[var(--status-danger-fg)]"
       : tone === "warning"
         ? "bg-[var(--status-warning-bg)] border-[var(--status-warning-border)] text-[var(--status-warning-fg)]"
-        : "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]";
+        : tone === "success"
+          ? "bg-[var(--status-success-bg)] border-[var(--status-success-border)] text-[var(--status-success-fg)]"
+          : "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--text-primary)]";
 
   const Icon = tone === "info" ? Info : AlertCircle;
 

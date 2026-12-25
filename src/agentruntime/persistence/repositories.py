@@ -2532,6 +2532,34 @@ class SQLitePersistence:
             )
         return [self._row_to_approval_record(r) for r in rows]
 
+    async def list_approvals(
+        self,
+        *,
+        run_id: str | None = None,
+        status: ApprovalStatus | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[PersistedApprovalRecord]:
+        """List approval requests with optional status/run filter and pagination."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT * FROM approval_requests
+            {where_sql}
+            ORDER BY requested_at DESC, approval_id ASC
+            LIMIT ? OFFSET ?
+        """
+        params.extend((max(1, limit), max(0, offset)))
+        rows = await self.db.fetch_all(sql, tuple(params))
+        return [self._row_to_approval_record(r) for r in rows]
+
     async def decide_approval_atomic(
         self,
         *,

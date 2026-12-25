@@ -307,3 +307,97 @@ export interface OtelSpanRecord {
   attributes: Record<string, unknown>;
   links: OtelSpanLink[];
 }
+
+// ---------------------------------------------------------------------------
+// Stage 14C — Auth identity, approvals, operational controls, replay & tools
+// ---------------------------------------------------------------------------
+
+export type ApiRoleName = "reader" | "executor" | "operator";
+
+export interface AuthMeResponse {
+  actor_id: string;
+  role: ApiRoleName;
+  capabilities: string[];
+}
+
+export type KnownApprovalStatus = "requested" | "approved" | "rejected" | "expired" | "cancelled";
+
+export interface ApprovalSummaryResponse {
+  approval_id: string;
+  run_id: string;
+  step_run_id: string;
+  step_id: string | null;
+  logical_operation_id: string;
+  tool_name: string;
+  tool_version: string;
+  argument_hash: string;
+  arguments_redacted: Record<string, unknown>;
+  policy_id: string;
+  policy_version: string;
+  status: string;
+  reason: string;
+  requested_at: string | null;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  decision_note: string | null;
+}
+
+export interface ApprovalDecisionRequest {
+  decision: "approve" | "reject";
+  note?: string | null;
+}
+
+export interface RunSubmitRequest {
+  workflow_version_id: string;
+  inputs: Record<string, unknown>;
+  idempotency_key?: string | null;
+  execute_now?: boolean;
+}
+
+export interface RunAcceptedResponse {
+  run_id: string;
+  status: string;
+  workflow_version_id: string;
+  deduplicated: boolean;
+}
+
+export interface CancelRunRequest {
+  reason?: string;
+}
+
+export interface CancelRunResponse {
+  run_id: string;
+  cancellation_requested: boolean;
+  reason: string;
+}
+
+export interface ReplayRequest {
+  mode: "metadata_only" | "full_structured";
+}
+
+export interface ReplayResponse {
+  run_id: string;
+  workflow_name: string;
+  workflow_version: string;
+  mode: string;
+  verification_status: string;
+  events_processed: number;
+  recorded_model_calls: number;
+  recorded_tool_calls: number;
+  live_model_calls: number;
+  live_tool_calls: number;
+  mcp_connections: number;
+  state_matches: boolean;
+  missing_records: string[];
+  inconsistencies: string[];
+}
+
+export interface ToolInventoryResponse {
+  name: string;
+  kind: string;
+  version: string;
+  side_effect_category: string;
+  requires_approval: boolean;
+  description: string;
+}

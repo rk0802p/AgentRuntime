@@ -1,6 +1,9 @@
 import { StudioApiError } from "./errors";
 import type {
+  ApprovalSummaryResponse,
   AttemptSummaryResponse,
+  AuthMeResponse,
+  CancelRunResponse,
   EventItemResponse,
   EventPageResponse,
   HealthResponse,
@@ -8,7 +11,9 @@ import type {
   OtelSpanRecord,
   OutputRefSchema,
   PersistedMetricsSummary,
+  ReplayResponse,
   RetryPolicySchema,
+  RunAcceptedResponse,
   RunDetailResponse,
   RunListItem,
   RunMetricsResponse,
@@ -19,6 +24,7 @@ import type {
   StepDefinitionSchema,
   StepDependencySchema,
   StepSummaryResponse,
+  ToolInventoryResponse,
   WorkflowDefinitionSchema,
   WorkflowDetailResponse,
   WorkflowSummary,
@@ -673,8 +679,9 @@ function asNsString(value: unknown): string {
   if (typeof value === "string" && /^\d+$/.test(value)) {
     return value;
   }
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-    return Math.trunc(value).toString();
+  // Reject unsafe JavaScript numbers (e.g. > MAX_SAFE_INTEGER) instead of silently rounding.
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+    return value.toString();
   }
   return "";
 }
@@ -697,7 +704,10 @@ export function parseOtelSpansJsonl(text: string): {
     if (!line) continue;
     try {
       // Preserve integer nanosecond precision before JSON.parse coerces to float64.
-      const safeLine = line.replace(/"(start_time_ns|end_time_ns)"\s*:\s*(\d+)/g, '"$1":"$2"');
+      const safeLine = line.replace(
+        /"(start_time_ns|end_time_ns)"\s*:\s*(\d+)(?=[\s,}])/g,
+        '"$1":"$2"',
+      );
       const parsed: unknown = JSON.parse(safeLine);
       if (!isRecord(parsed)) {
         invalidLines += 1;
@@ -742,4 +752,157 @@ export function parseOtelSpansJsonl(text: string): {
   }
 
   return { spans, invalidLines };
+}
+
+// ---------------------------------------------------------------------------
+// Stage 14C boundary validators
+// ---------------------------------------------------------------------------
+
+export function parseAuthMe(raw: unknown): AuthMeResponse {
+  if (!isRecord(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected auth/me response: expected JSON object.",
+    });
+  }
+  const role = assertString(raw, "role", "auth/me");
+  if (role !== "reader" && role !== "executor" && role !== "operator") {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: `Unexpected auth/me role '${role}'.`,
+    });
+  }
+  return {
+    actor_id: assertString(raw, "actor_id", "auth/me"),
+    role,
+    capabilities: asStringArray(raw.capabilities, "auth/me.capabilities"),
+  };
+}
+
+export function parseApprovalSummary(raw: unknown): ApprovalSummaryResponse {
+  if (!isRecord(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected approval response: expected JSON object.",
+    });
+  }
+  return {
+    approval_id: assertString(raw, "approval_id", "approval"),
+    run_id: assertString(raw, "run_id", "approval"),
+    step_run_id: assertString(raw, "step_run_id", "approval"),
+    step_id: assertNullableString(raw, "step_id", "approval"),
+    logical_operation_id: assertString(raw, "logical_operation_id", "approval"),
+    tool_name: assertString(raw, "tool_name", "approval"),
+    tool_version: assertString(raw, "tool_version", "approval"),
+    argument_hash: assertString(raw, "argument_hash", "approval"),
+    arguments_redacted: isRecord(raw.arguments_redacted) ? raw.arguments_redacted : {},
+    policy_id: assertString(raw, "policy_id", "approval"),
+    policy_version: assertString(raw, "policy_version", "approval"),
+    status: assertString(raw, "status", "approval"),
+    reason: assertString(raw, "reason", "approval"),
+    requested_at: assertNullableString(raw, "requested_at", "approval"),
+    expires_at: assertString(raw, "expires_at", "approval"),
+    decided_at: assertNullableString(raw, "decided_at", "approval"),
+    decided_by: assertNullableString(raw, "decided_by", "approval"),
+    decision_note: assertNullableString(raw, "decision_note", "approval"),
+  };
+}
+
+export function parseApprovalList(raw: unknown): ApprovalSummaryResponse[] {
+  if (!Array.isArray(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected approval list response: expected JSON array.",
+    });
+  }
+  return raw.map((item) => parseApprovalSummary(item));
+}
+
+export function parseRunAccepted(raw: unknown): RunAcceptedResponse {
+  if (!isRecord(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected run accepted response: expected JSON object.",
+    });
+  }
+  return {
+    run_id: assertString(raw, "run_id", "run accepted"),
+    status: assertString(raw, "status", "run accepted"),
+    workflow_version_id: assertString(raw, "workflow_version_id", "run accepted"),
+    deduplicated: assertBoolean(raw, "deduplicated", "run accepted"),
+  };
+}
+
+export function parseCancelRunResponse(raw: unknown): CancelRunResponse {
+  if (!isRecord(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected cancel run response: expected JSON object.",
+    });
+  }
+  return {
+    run_id: assertString(raw, "run_id", "cancel run"),
+    cancellation_requested: assertBoolean(raw, "cancellation_requested", "cancel run"),
+    reason: assertString(raw, "reason", "cancel run"),
+  };
+}
+
+export function parseReplayResponse(raw: unknown): ReplayResponse {
+  if (!isRecord(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected replay response: expected JSON object.",
+    });
+  }
+  return {
+    run_id: assertString(raw, "run_id", "replay"),
+    workflow_name: assertString(raw, "workflow_name", "replay"),
+    workflow_version: assertString(raw, "workflow_version", "replay"),
+    mode: assertString(raw, "mode", "replay"),
+    verification_status: assertString(raw, "verification_status", "replay"),
+    events_processed: assertNumber(raw, "events_processed", "replay"),
+    recorded_model_calls: assertNumber(raw, "recorded_model_calls", "replay"),
+    recorded_tool_calls: assertNumber(raw, "recorded_tool_calls", "replay"),
+    live_model_calls: assertNumber(raw, "live_model_calls", "replay"),
+    live_tool_calls: assertNumber(raw, "live_tool_calls", "replay"),
+    mcp_connections: assertNumber(raw, "mcp_connections", "replay"),
+    state_matches: assertBoolean(raw, "state_matches", "replay"),
+    missing_records: asStringArray(raw.missing_records, "replay.missing_records"),
+    inconsistencies: asStringArray(raw.inconsistencies, "replay.inconsistencies"),
+  };
+}
+
+export function parseToolInventory(raw: unknown): ToolInventoryResponse[] {
+  if (!Array.isArray(raw)) {
+    throw new StudioApiError({
+      kind: "malformed_response",
+      code: "MALFORMED_RESPONSE",
+      message: "Unexpected tool inventory response: expected JSON array.",
+    });
+  }
+  return raw.map((item, i) => {
+    const ctx = `tools[${i}]`;
+    if (!isRecord(item)) {
+      throw new StudioApiError({
+        kind: "malformed_response",
+        code: "MALFORMED_RESPONSE",
+        message: `Unexpected ${ctx}: expected object.`,
+      });
+    }
+    return {
+      name: assertString(item, "name", ctx),
+      kind: assertString(item, "kind", ctx),
+      version: assertString(item, "version", ctx),
+      side_effect_category: assertString(item, "side_effect_category", ctx),
+      requires_approval: assertBoolean(item, "requires_approval", ctx),
+      description: typeof item.description === "string" ? item.description : "",
+    };
+  });
 }

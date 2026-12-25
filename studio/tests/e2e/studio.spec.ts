@@ -31,7 +31,7 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
     // Valid reader token connects cleanly.
     await page.getByLabel("Bearer token").fill(READER_TOKEN);
     await page.getByRole("button", { name: "Connect" }).click();
-    await expect(page.getByText("Session active")).toBeVisible();
+    await expect(page.getByText(/Session active|e2e-reader \(reader\)/)).toBeVisible();
 
     // Confirm zero bearer token persistence in browser storage or URL.
     const storageCheck = await page.evaluate(() => ({
@@ -57,7 +57,9 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
     // Keyboard-accessible step navigator selects branch_a.
     await page.getByRole("button", { name: /branch_a/ }).click();
     await expect(
-      page.getByRole("complementary", { name: "Selected step definition inspector" }).getByText("branch_a"),
+      page
+        .getByRole("complementary", { name: "Selected step definition inspector" })
+        .getByText("branch_a"),
     ).toBeVisible();
 
     if (SCREENSHOT_DIR) {
@@ -73,10 +75,22 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
     const diamondRow = runsTable.locator("tr", { hasText: "studio_diamond_dag" }).first();
     await diamondRow.getByRole("link", { name: "Inspect" }).click();
 
-    await expect(page.getByTestId("dag-node-seed")).toHaveAttribute("data-step-status", "succeeded");
-    await expect(page.getByTestId("dag-node-branch_a")).toHaveAttribute("data-step-status", "succeeded");
-    await expect(page.getByTestId("dag-node-branch_b")).toHaveAttribute("data-step-status", "succeeded");
-    await expect(page.getByTestId("dag-node-join")).toHaveAttribute("data-step-status", "succeeded");
+    await expect(page.getByTestId("dag-node-seed")).toHaveAttribute(
+      "data-step-status",
+      "succeeded",
+    );
+    await expect(page.getByTestId("dag-node-branch_a")).toHaveAttribute(
+      "data-step-status",
+      "succeeded",
+    );
+    await expect(page.getByTestId("dag-node-branch_b")).toHaveAttribute(
+      "data-step-status",
+      "succeeded",
+    );
+    await expect(page.getByTestId("dag-node-join")).toHaveAttribute(
+      "data-step-status",
+      "succeeded",
+    );
 
     if (SCREENSHOT_DIR) {
       await page.screenshot({
@@ -118,7 +132,7 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
 
     // 4. Traces tab — persisted trace segments & optional JSONL waterfall upload.
     await page.getByRole("tab", { name: /Traces/ }).click();
-    await expect(page.getByText("Persisted trace segments")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Persisted trace segments/ })).toBeVisible();
     if (SCREENSHOT_DIR) {
       await page.screenshot({
         path: `${SCREENSHOT_DIR}/run-traces-empty-1366x768.png`,
@@ -138,11 +152,19 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
     }
 
     // 5. Failure propagation — fail_step failed, downstream skipped, independent succeeded.
-    const runsNav = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Runs" });
+    const runsNav = page
+      .getByRole("navigation", { name: "Primary navigation" })
+      .getByRole("link", { name: "Runs" });
     await runsNav.click();
-    const failRow = page.getByRole("table").locator("tr", { hasText: "studio_failure_branch" }).first();
+    const failRow = page
+      .getByRole("table")
+      .locator("tr", { hasText: "studio_failure_branch" })
+      .first();
     await failRow.getByRole("link", { name: "Inspect" }).click();
-    await expect(page.getByTestId("dag-node-fail_step")).toHaveAttribute("data-step-status", "failed");
+    await expect(page.getByTestId("dag-node-fail_step")).toHaveAttribute(
+      "data-step-status",
+      "failed",
+    );
     await expect(page.getByTestId("dag-node-downstream_skipped")).toHaveAttribute(
       "data-step-status",
       "skipped",
@@ -160,7 +182,10 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
 
     // 6. Retry history — multiple attempts preserved on flaky step.
     await runsNav.click();
-    const retryRow = page.getByRole("table").locator("tr", { hasText: "studio_retry_demo" }).first();
+    const retryRow = page
+      .getByRole("table")
+      .locator("tr", { hasText: "studio_retry_demo" })
+      .first();
     await retryRow.getByRole("link", { name: "Inspect" }).click();
     await page.getByRole("button", { name: /flaky/ }).click();
     await expect(page.getByText("Attempt #1")).toBeVisible();
@@ -174,7 +199,10 @@ test.describe("AgentRuntime Studio Stage 14A/14B — cross-stack verification", 
 
     // 7. Approval waiting — read-only notice, zero active approve/reject buttons.
     await runsNav.click();
-    const appRow = page.getByRole("table").locator("tr", { hasText: "studio_fixture_approval" }).first();
+    const appRow = page
+      .getByRole("table")
+      .locator("tr", { hasText: "studio_fixture_approval" })
+      .first();
     await appRow.getByRole("link", { name: "Inspect" }).click();
     await expect(page.getByText("Run paused awaiting human approval")).toBeVisible();
     await expect(page.getByRole("button", { name: /^Approve$/i })).toHaveCount(0);

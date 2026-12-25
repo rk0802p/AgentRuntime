@@ -5,7 +5,7 @@ import { createApiClient } from "@/lib/api/client";
 import type { StudioApiClient } from "@/lib/api/client";
 import { StudioApiError } from "@/lib/api/errors";
 import { queryKeys } from "@/lib/query/keys";
-import type { SafeRuntimeStatus } from "@/types/api";
+import type { AuthMeResponse, SafeRuntimeStatus } from "@/types/api";
 
 export interface AuthContextValue {
   /** Monotonically incremented on every connect/disconnect/replace. */
@@ -18,6 +18,10 @@ export interface AuthContextValue {
   authError: StudioApiError | null;
   /** Safe status returned when credentials were validated (omits raw DB path). */
   validatedStatus: SafeRuntimeStatus | null;
+  /** Server-derived identity and capability list from GET /api/v1/auth/me (never inferred from tokens). */
+  identity: AuthMeResponse | null;
+  /** Convenience presentation check against server-derived capabilities (NOT a security boundary). */
+  hasCapability: (capability: string) => boolean;
   /** Shared API client bound to the in-memory token ref. */
   apiClient: StudioApiClient;
   /** Validate and store a bearer token in memory only. */
@@ -46,6 +50,7 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
   const [isConnecting, setIsConnecting] = useState(false);
   const [authError, setAuthError] = useState<StudioApiError | null>(null);
   const [validatedStatus, setValidatedStatus] = useState<SafeRuntimeStatus | null>(null);
+  const [identity, setIdentity] = useState<AuthMeResponse | null>(null);
 
   const apiClient = useMemo(
     () =>
@@ -77,6 +82,7 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
       setIsAuthenticated(false);
       setIsConnecting(false);
       setValidatedStatus(null);
+      setIdentity(null);
       setAuthError(reason ?? null);
       setSessionId((prev) => {
         void purgeAuthenticatedState(prev);
@@ -112,6 +118,7 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
       tokenRef.current = null;
       setIsAuthenticated(false);
       setValidatedStatus(null);
+      setIdentity(null);
       const nextSessionId = sessionId + 1;
       setSessionId(nextSessionId);
       await purgeAuthenticatedState(sessionId);
@@ -126,12 +133,28 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
           return false;
         }
 
+        // Fetch server-derived identity/capabilities from GET /api/v1/auth/me.
+        // If unavailable (e.g. older server), leave identity null rather than inferring roles.
+        let resolvedIdentity: AuthMeResponse | null = null;
+        try {
+          resolvedIdentity = await apiClient.getAuthMe({
+            tokenOverride: candidate,
+            signal: abortController.signal,
+          });
+        } catch {
+          resolvedIdentity = null;
+        }
+
         tokenRef.current = candidate;
         setValidatedStatus(status);
+        setIdentity(resolvedIdentity);
         setIsAuthenticated(true);
         setIsConnecting(false);
         setAuthError(null);
         queryClient.setQueryData(queryKeys.runtimeStatus(nextSessionId), status);
+        if (resolvedIdentity) {
+          queryClient.setQueryData(queryKeys.authMe(nextSessionId), resolvedIdentity);
+        }
         return true;
       } catch (err) {
         if (abortController.signal.aborted) {
@@ -140,6 +163,7 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
         tokenRef.current = null;
         setIsAuthenticated(false);
         setValidatedStatus(null);
+        setIdentity(null);
         setIsConnecting(false);
         setAuthError(
           err instanceof StudioApiError
@@ -160,6 +184,16 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
     setAuthError(null);
   }, [setAuthError]);
 
+  const hasCapability = useCallback(
+    (capability: string): boolean => {
+      if (!isAuthenticated || !identity) {
+        return false;
+      }
+      return identity.capabilities.includes(capability);
+    },
+    [identity, isAuthenticated],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       sessionId,
@@ -167,6 +201,8 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
       isConnecting,
       authError,
       validatedStatus,
+      identity,
+      hasCapability,
       apiClient,
       connect,
       disconnect,
@@ -178,6 +214,8 @@ export function AuthProvider({ children, apiClientOverride }: AuthProviderProps)
       isConnecting,
       authError,
       validatedStatus,
+      identity,
+      hasCapability,
       apiClient,
       connect,
       disconnect,

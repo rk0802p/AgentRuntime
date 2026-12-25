@@ -30,7 +30,7 @@
 - [ ] **Stage 14** — Optional visual dashboard and framework integrations
   - [x] **Stage 14A** — Local operations dashboard foundation (**AgentRuntime Studio**)
   - [x] **Stage 14B** — Interactive workflow DAG visualization, step/attempt inspector, event timeline & trace waterfall
-  - [ ] **Stage 14C** — Persistent approval inbox, run controls & replay verification UI
+  - [x] **Stage 14C** — Persistent approval inbox, run controls & replay verification UI
   - [ ] **Stage 14D** — UX/accessibility audit, full E2E polish & release prep
 
 ## Out of Scope for v1

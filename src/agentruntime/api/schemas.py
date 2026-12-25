@@ -27,6 +27,14 @@ class VersionResponse(BaseModel):
     version: str
 
 
+class AuthMeResponse(BaseModel):
+    """Server-derived identity and capability summary for the active bearer token."""
+
+    actor_id: str
+    role: Literal["reader", "executor", "operator"]
+    capabilities: list[str]
+
+
 class RuntimeStatusResponse(BaseModel):
     version: str
     database_path: str
@@ -213,6 +221,7 @@ class ApprovalSummaryResponse(BaseModel):
     approval_id: str
     run_id: str
     step_run_id: str
+    step_id: str | None = None
     logical_operation_id: str
     tool_name: str
     tool_version: str
@@ -222,7 +231,9 @@ class ApprovalSummaryResponse(BaseModel):
     policy_version: str
     status: str
     reason: str
+    requested_at: datetime | None = None
     expires_at: datetime
+    decided_at: datetime | None = None
     decided_by: str | None = None
     decision_note: str | None = None
 

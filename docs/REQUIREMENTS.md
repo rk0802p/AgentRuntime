@@ -86,3 +86,44 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-B28 | Documentation and learning journal updated | `STUDIO_VISUALIZATION.md`, `STUDIO_EXECUTION_INSPECTION.md`, `STUDIO_TRACING.md`, `LEARNING_JOURNAL.md`, `PROGRESS.md`, `ROADMAP.md`, `LIMITATIONS.md` | PASS |
 | STUDIO-B29 | Final regression and packaging checks pass | Wheel/sdist exclusions verified; `mypy`, `ruff`, `vitest`, `playwright`, `git diff --check` | PASS |
 | STUDIO-B30 | Git checkpoint created with a clean working tree | Verified post-commit via `git status --short` | PASS |
+
+
+## Stage 14C Acceptance Matrix — Operational Controls, Approvals & Replay
+
+| ID | Requirement | Evidence | Status |
+|---|---|---|---|
+| STUDIO-C01 | Stage 14B closure completed | Fixed `resume_run` `workflow_version_id`, JSONL `asNsString`/`(?=[\s,}])`, `TraceExplorerPanel` run/session key + mismatch warning | PASS |
+| STUDIO-C02 | Existing backend and frontend regressions pass | Backend `ruff`, `mypy --strict`, `pytest -q -m "not live"`; Studio `typecheck`, `lint`, `46` unit tests | PASS |
+| STUDIO-C03 | Actual mutation contracts documented | `docs/STUDIO_API_MAPPING.md`, `docs/STUDIO_OPERATIONS.md`, `docs/STUDIO_APPROVALS.md`, `docs/STUDIO_REPLAY.md` | PASS |
+| STUDIO-C04 | Backend-enforced authorization preserved | `test_stage14c_api.py` verifies `401` unauth, `403` reader submit, `403` executor decide | PASS |
+| STUDIO-C05 | Role-aware action presentation is truthful | `GET /api/v1/auth/me` returns server-derived `actor_id`, `role`, `capabilities`; reader buttons disabled | PASS |
+| STUDIO-C06 | Approval Inbox uses persisted records | `GET /api/v1/approvals?status=...` + `ApprovalsPage.tsx` verified live in Playwright | PASS |
+| STUDIO-C07 | Approval review identifies requested operation | Displays `tool_name`, `tool_version`, `argument_hash`, `policy_id`/`version`, `reason`, redacted summary | PASS |
+| STUDIO-C08 | Approval binding remains enforced | Read-only arguments; backend enforces exact hash/policy binding | PASS |
+| STUDIO-C09 | Authorized approval succeeds | Verified in `test_stage14c_api.py` and live Playwright E2E (`e2e-operator`) | PASS |
+| STUDIO-C10 | Authorized rejection succeeds | `ApprovalsPage` & `decide_approval` support `"reject"` (backend contract covered by Stage 6/10 tests) | PASS |
+| STUDIO-C11 | Expired and stale approvals handled safely | `actionPolicy.ts` disables decide for non-`requested`; `409` triggers refetch | PASS |
+| STUDIO-C12 | Concurrent decisions cannot bypass backend rules | Backend `decide_approval_atomic` transaction + `409` UI conflict handling | PASS |
+| STUDIO-C13 | Browser cannot spoof decision identity | `ApprovalDecisionRequest` forbids extra fields; backend uses `principal.actor_id` | PASS |
+| STUDIO-C14 | Run submission uses intended workflow version | `SubmitRunDialog` pins exact `workflow_version_id` & `definition_hash` | PASS |
+| STUDIO-C15 | Accepted submission not confused with completion | Default `execute_now: false` returns `202 Accepted` (`pending`); verified live in Playwright | PASS |
+| STUDIO-C16 | Duplicate logical submissions handled correctly | Preserves `idempotency_key` on retry; unit test + `test_stage14c_api.py` (`deduplicated: true`) | PASS |
+| STUDIO-C17 | Idempotency conflicts represented accurately | `409` mapped to `kind: "conflict"` notice in `SubmitRunDialog` | PASS |
+| STUDIO-C18 | Explicit run resume works | Verified live in Playwright (`Start Run` → `succeeded`) | PASS |
+| STUDIO-C19 | Invalid state transitions remain rejected | Backend enforces; unknown statuses withheld in `actionPolicy.ts` | PASS |
+| STUDIO-C20 | Cooperative cancellation represented accurately | `ConfirmDialog` explains cooperative non-rollback semantics; no optimistic mark | PASS |
+| STUDIO-C21 | Unknown external outcomes cannot be blindly retried | `waiting_reconciliation` blocks `canResume` in `actionPolicy.ts` | PASS |
+| STUDIO-C22 | Replay verification uses existing backend | `ReplayPanel` calls `POST /api/v1/runs/{id}/replay` | PASS |
+| STUDIO-C23 | Replay does not repeat live external effects | Asserts `live_model_calls === 0`, `live_tool_calls === 0`, `mcp_connections === 0` in unit/API/E2E | PASS |
+| STUDIO-C24 | Tool inventory respects authorization and redaction | `/tools` calls `GET /api/v1/tools`; explicit Inventory ≠ Authorization notice | PASS |
+| STUDIO-C25 | Mutation retries respect idempotency guarantees | All mutations configured with `retry: false` | PASS |
+| STUDIO-C26 | Ambiguous network outcomes handled correctly | `isAmbiguousMutationError` reports uncertainty & triggers authoritative refetch | PASS |
+| STUDIO-C27 | Session isolation includes mutation state | `sessionRef` guard prevents old session mutations from invalidating new session cache | PASS |
+| STUDIO-C28 | Cache invalidation is correctly scoped | Scoped to affected `["session", id, ...]` keys per mutation | PASS |
+| STUDIO-C29 | Live execution updates existing inspector | Post-resume invalidation refreshes Run Inspector, steps, attempts, events | PASS |
+| STUDIO-C30 | Real browser scenarios pass | Live Playwright `stage14c-operations.spec.ts` + `studio.spec.ts` (`msedge`) | PASS |
+| STUDIO-C31 | Credentials and sensitive inputs not persisted | Verified `localStorage.length === 0`, `sessionStorage.length === 0`, URL clean in E2E | PASS |
+| STUDIO-C32 | Resource measurements recorded | Initial JS `379.27 kB` (`112.75 kB` gzip); lazy `ApprovalsPage` `3.84 kB` gzip, `ToolsPage` `1.53 kB` gzip | PASS |
+| STUDIO-C33 | Documentation updated | Created `STUDIO_OPERATIONS.md`, `STUDIO_APPROVALS.md`, `STUDIO_REPLAY.md`; updated mapping/roadmap/progress | PASS |
+| STUDIO-C34 | Learning journal completed | Stage 14C retrospective appended to `docs/LEARNING_JOURNAL.md` | PASS |
+| STUDIO-C35 | Final regression and Git checkpoint verified | Verified prior to focused Stage 14C checkpoint commit | PASS |

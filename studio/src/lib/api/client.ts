@@ -1,30 +1,47 @@
 import { STUDIO_CONFIG } from "@/lib/configuration/config";
 import { StudioApiError } from "./errors";
 import {
+  parseApprovalList,
+  parseApprovalSummary,
   parseAttemptList,
+  parseAuthMe,
+  parseCancelRunResponse,
   parseEventPage,
   parseHealthResponse,
   parseMetricsSummary,
+  parseReplayResponse,
+  parseRunAccepted,
   parseRunDetail,
   parseRunList,
   parseRunMetrics,
   parseRunTrace,
   parseRuntimeStatus,
   parseStepList,
+  parseToolInventory,
   parseWorkflowDetail,
   parseWorkflowList,
 } from "./validators";
 import type {
+  ApprovalDecisionRequest,
+  ApprovalSummaryResponse,
   AttemptSummaryResponse,
+  AuthMeResponse,
+  CancelRunRequest,
+  CancelRunResponse,
   EventPageResponse,
   HealthResponse,
   PersistedMetricsSummary,
+  ReplayRequest,
+  ReplayResponse,
+  RunAcceptedResponse,
   RunDetailResponse,
   RunListItem,
   RunMetricsResponse,
+  RunSubmitRequest,
   RunTraceResponse,
   SafeRuntimeStatus,
   StepSummaryResponse,
+  ToolInventoryResponse,
   WorkflowDetailResponse,
   WorkflowSummary,
 } from "@/types/api";
@@ -41,6 +58,15 @@ export interface RequestOptions {
   timeoutMs?: number;
   tokenOverride?: string | null;
   skipAuth?: boolean;
+  method?: "GET" | "POST";
+  body?: unknown;
+}
+
+export interface ListApprovalsParams {
+  runId?: string | null;
+  status?: string | null;
+  limit?: number;
+  offset?: number;
 }
 
 export interface ListWorkflowsParams {
@@ -101,7 +127,14 @@ function isErrorEnvelope(
 export async function parseErrorResponse(response: Response): Promise<StudioApiError> {
   const status = response.status;
   const headerReqId = response.headers.get("x-request-id");
-  const kind = status === 401 ? "unauthorized" : status === 403 ? "forbidden" : "http";
+  const kind =
+    status === 401
+      ? "unauthorized"
+      : status === 403
+        ? "forbidden"
+        : status === 409
+          ? "conflict"
+          : "http";
 
   let text: string;
   try {
@@ -181,15 +214,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
         ? reqOpts.tokenOverride
         : getToken();
 
+    const method = reqOpts.method ?? "GET";
     const headers: Record<string, string> = {
       Accept: "application/json",
       ...buildAuthHeader(token),
     };
+    let serializedBody: string | undefined;
+    if (reqOpts.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(reqOpts.body);
+    }
 
     try {
       const response = await fetchImpl(url, {
-        method: "GET",
+        method,
         headers,
+        body: serializedBody,
         signal: controller.signal,
         credentials: "omit",
         cache: "no-store",
@@ -350,6 +390,100 @@ export function createApiClient(options: ApiClientOptions = {}) {
     async getRunMetrics(runId: string, reqOpts: RequestOptions = {}): Promise<RunMetricsResponse> {
       const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/metrics`, reqOpts);
       return parseRunMetrics(data);
+    },
+
+    // -----------------------------------------------------------------------
+    // Stage 14C — Identity, approvals, operational controls, replay & tools
+    // -----------------------------------------------------------------------
+
+    async getAuthMe(reqOpts: RequestOptions = {}): Promise<AuthMeResponse> {
+      const data = await requestJson("/api/v1/auth/me", reqOpts);
+      return parseAuthMe(data);
+    },
+
+    async listApprovals(
+      params: ListApprovalsParams = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<ApprovalSummaryResponse[]> {
+      const qs = buildQueryString({
+        run_id: params.runId ?? null,
+        status: params.status ?? "requested",
+        limit: params.limit ?? 100,
+        offset: params.offset ?? 0,
+      });
+      const data = await requestJson(`/api/v1/approvals${qs}`, reqOpts);
+      return parseApprovalList(data);
+    },
+
+    async getApproval(
+      approvalId: string,
+      reqOpts: RequestOptions = {},
+    ): Promise<ApprovalSummaryResponse> {
+      const data = await requestJson(
+        `/api/v1/approvals/${encodeURIComponent(approvalId)}`,
+        reqOpts,
+      );
+      return parseApprovalSummary(data);
+    },
+
+    async decideApproval(
+      approvalId: string,
+      body: ApprovalDecisionRequest,
+      reqOpts: RequestOptions = {},
+    ): Promise<ApprovalSummaryResponse> {
+      const data = await requestJson(
+        `/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`,
+        { ...reqOpts, method: "POST", body },
+      );
+      return parseApprovalSummary(data);
+    },
+
+    async submitRun(
+      body: RunSubmitRequest,
+      reqOpts: RequestOptions = {},
+    ): Promise<RunAcceptedResponse> {
+      const data = await requestJson("/api/v1/runs", { ...reqOpts, method: "POST", body });
+      return parseRunAccepted(data);
+    },
+
+    async resumeRun(runId: string, reqOpts: RequestOptions = {}): Promise<RunAcceptedResponse> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/resume`, {
+        ...reqOpts,
+        method: "POST",
+        timeoutMs: reqOpts.timeoutMs ?? 60_000,
+      });
+      return parseRunAccepted(data);
+    },
+
+    async cancelRun(
+      runId: string,
+      body: CancelRunRequest = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<CancelRunResponse> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+        ...reqOpts,
+        method: "POST",
+        body,
+      });
+      return parseCancelRunResponse(data);
+    },
+
+    async replayRun(
+      runId: string,
+      body: ReplayRequest = { mode: "full_structured" },
+      reqOpts: RequestOptions = {},
+    ): Promise<ReplayResponse> {
+      const data = await requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/replay`, {
+        ...reqOpts,
+        method: "POST",
+        body,
+      });
+      return parseReplayResponse(data);
+    },
+
+    async listTools(reqOpts: RequestOptions = {}): Promise<ToolInventoryResponse[]> {
+      const data = await requestJson("/api/v1/tools", reqOpts);
+      return parseToolInventory(data);
     },
   };
 }

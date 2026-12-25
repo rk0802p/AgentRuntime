@@ -3,7 +3,6 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   GitBranch,
-  History,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -23,13 +22,9 @@ const PRIMARY_NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/workflows", label: "Workflows", icon: GitBranch, end: false },
   { to: "/runs", label: "Runs", icon: ListChecks, end: false },
+  { to: "/approvals", label: "Approvals", icon: ShieldAlert, end: false },
+  { to: "/tools", label: "Tools", icon: Wrench, end: false },
   { to: "/diagnostics", label: "Diagnostics", icon: Stethoscope, end: false },
-] as const;
-
-const FUTURE_NAV = [
-  { label: "Approvals", icon: ShieldAlert, tag: "14C" },
-  { label: "Replay", icon: History, tag: "14C" },
-  { label: "Tools", icon: Wrench, tag: "Planned" },
 ] as const;
 
 function getPageTitle(pathname: string): string {
@@ -38,6 +33,8 @@ function getPageTitle(pathname: string): string {
   if (pathname.startsWith("/workflows/")) return "Workflow Detail";
   if (pathname === "/runs") return "Runs";
   if (pathname.startsWith("/runs/")) return "Run Inspector";
+  if (pathname.startsWith("/approvals")) return "Approvals";
+  if (pathname.startsWith("/tools")) return "Tool Registry";
   if (pathname === "/diagnostics") return "Diagnostics";
   return "AgentRuntime Studio";
 }
@@ -45,7 +42,7 @@ function getPageTitle(pathname: string): string {
 export function AppShell() {
   const location = useLocation();
   const queryClient = useQueryClient();
-  const { isAuthenticated, disconnect, sessionId } = useAuth();
+  const { isAuthenticated, disconnect, sessionId, identity } = useAuth();
   const healthQuery = useRuntimeHealthQuery();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -69,7 +66,7 @@ export function AppShell() {
           </div>
           <div className="leading-tight">
             <div className="text-sm font-semibold text-[var(--text-primary)]">AgentRuntime</div>
-            <div className="text-[11px] text-[var(--text-muted)]">Studio · Stage 14B</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Studio · Stage 14C</div>
           </div>
         </div>
         <button
@@ -109,35 +106,11 @@ export function AppShell() {
             );
           })}
         </div>
-
-        <div className="space-y-0.5">
-          <p className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            Future Stages
-          </p>
-          {FUTURE_NAV.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={item.label}
-                aria-disabled="true"
-                className="flex cursor-not-allowed items-center justify-between rounded-[var(--radius-sm)] px-2.5 py-1.5 text-sm text-[var(--text-muted)] opacity-75"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </span>
-                <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  {item.tag}
-                </span>
-              </div>
-            );
-          })}
-        </div>
       </nav>
 
       <div className="border-t border-[var(--border-subtle)] p-3 text-xs text-[var(--text-muted)]">
         <div className="flex items-center justify-between">
-          <span>Read-only inspection</span>
+          <span>{identity ? `Role: ${identity.role}` : "Operational console"}</span>
           <span className="font-mono">{runtimeVersion ? `v${runtimeVersion}` : "offline"}</span>
         </div>
       </div>
@@ -191,7 +164,11 @@ export function AppShell() {
             )}
 
             <span className="hidden text-xs text-[var(--text-secondary)] md:inline">
-              {isAuthenticated ? "Session active" : "Not connected"}
+              {isAuthenticated
+                ? identity
+                  ? `${identity.actor_id} (${identity.role})`
+                  : "Session active"
+                : "Not connected"}
             </span>
 
             <Button

@@ -13,7 +13,7 @@ This document is the verified inventory of the **AgentRuntime** local REST API (
   - `reader` (rank 1): Read-only inspection and side-effect-free replay.
   - `executor` (rank 2): All `reader` permissions + run submit, resume, cancel.
   - `operator` (rank 3): All `executor` permissions + workflow registration (when enabled) and approval decisions.
-- **No identity endpoint:** The API does **not** expose `GET /api/v1/auth/me` or a whoami endpoint. Studio therefore **cannot** display an authoritative user role or actor ID for the active token and must never fabricate one.
+- **Identity / capability endpoint (added in Stage 14C):** `GET /api/v1/auth/me` returns `{ actor_id, role, capabilities }` derived strictly from the verified `AuthPrincipal` (never returns bearer tokens, never accepts client claims). Backend authorization remains authoritative on every endpoint.
 
 ## Standard Error Envelope
 
@@ -33,6 +33,7 @@ All error responses use:
 
 | Feature | Endpoint | Method | Auth / Role | Mode | Pagination | Key Request / Response | Studio Stage |
 |---|---|---|---|---|---|---|---|
+| Identity & capabilities | `/api/v1/auth/me` | `GET` | `reader` | Read-only | None | `AuthMeResponse { actor_id, role, capabilities }` (server-derived) | **14C** |
 | Health check | `/health` | `GET` | Unauthenticated | Read-only | None | `HealthResponse { status: "ok", version }` | **14A** |
 | Runtime version | `/api/v1/runtime/version` | `GET` | Unauthenticated | Read-only | None | `VersionResponse { version }` | **14A** |
 | Runtime status / diagnostics | `/api/v1/runtime/status` | `GET` | `reader` | Read-only | None | `RuntimeStatusResponse` (note: Studio omits raw `database_path` from display) | **14A** |
@@ -52,15 +53,14 @@ All error responses use:
 | Resume run | `/api/v1/runs/{run_id}/resume` | `POST` | `executor` | Mutating (`200`) | None | `RunAcceptedResponse` | **14C** |
 | Cancel run | `/api/v1/runs/{run_id}/cancel` | `POST` | `executor` | Mutating (`200`) | None | `CancelRunRequest` -> `CancelRunResponse` | **14C** |
 | Replay run | `/api/v1/runs/{run_id}/replay` | `POST` | `reader` | Side-effect-free (`200`) | None | `ReplayRequest` -> `ReplayResponse` | **14C** |
-| List pending approvals | `/api/v1/approvals` | `GET` | `reader` | Read-only | Optional `run_id` filter | `ApprovalSummaryResponse[]` | **14C** |
+| List approvals | `/api/v1/approvals` | `GET` | `reader` | Read-only | Optional `run_id`, `status` (defaults to `requested`; supports `all` / `approved` / `rejected` / `expired` / `cancelled`), `limit`, `offset` | `ApprovalSummaryResponse[]` (includes `step_id`, `requested_at`, `decided_at`) | **14C** |
 | Get approval | `/api/v1/approvals/{approval_id}` | `GET` | `reader` | Read-only | None | `ApprovalSummaryResponse` | **14C** |
 | Decide approval | `/api/v1/approvals/{approval_id}/decision` | `POST` | `operator` | Mutating (`200`) | None | `ApprovalDecisionRequest` -> `ApprovalSummaryResponse` | **14C** |
-| List tools | `/api/v1/tools` | `GET` | `reader` | Read-only | None | `ToolInventoryResponse[]` (redacted metadata) | Future |
+| List tools | `/api/v1/tools` | `GET` | `reader` | Read-only | None | `ToolInventoryResponse[]` (redacted metadata) | **14C** |
 
 ## Known Missing Capabilities (Documented, Not Fabricated)
 
-1. **No authenticated identity / whoami endpoint:** `GET /api/v1/auth/me` does not exist. Studio validates credentials via `GET /api/v1/runtime/status` and never invents an actor ID or role badge.
-2. **No total count on workflow/run list endpoints:** `GET /api/v1/workflows` and `GET /api/v1/runs` return plain arrays (`T[]`) rather than `{ items, total }`. Pagination therefore tracks `offset`, `limit`, and whether the returned page is full (`items.length === limit`) for "Next" availability. Authoritative global run counts on Overview come from `GET /api/v1/metrics`.
+1. **No total count on workflow/run list endpoints:** `GET /api/v1/workflows` and `GET /api/v1/runs` return plain arrays (`T[]`) rather than `{ items, total }`. Pagination therefore tracks `offset`, `limit`, and whether the returned page is full (`items.length === limit`) for "Next" availability. Authoritative global run counts on Overview come from `GET /api/v1/metrics`.
 3. **No server-side search query on workflows:** `GET /api/v1/workflows` accepts only `limit` and `offset`. Client-side filtering on Workflows explicitly labels itself as filtering only the currently loaded page.
 4. **No `description` field on `WorkflowSummaryResponse`:** Workflow summary rows omit description; Studio only displays fields returned by the API.
 5. **No dedicated database integrity check endpoint:** `agentruntime db check` exists in the CLI/application layer, not yet as a REST route. Diagnostics reports the safe runtime status fields available over HTTP and notes that `PRAGMA integrity_check` is not exposed via the REST API.

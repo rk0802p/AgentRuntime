@@ -19,6 +19,7 @@ from agentruntime.api.schemas import (
     ApprovalDecisionRequest,
     ApprovalSummaryResponse,
     AttemptSummaryResponse,
+    AuthMeResponse,
     CancelRunRequest,
     CancelRunResponse,
     EventItemResponse,
@@ -43,6 +44,7 @@ from agentruntime.api.schemas import (
 from agentruntime.application.configuration import ApiConfiguration, ApiRole
 from agentruntime.application.service import ApplicationService
 from agentruntime.exceptions import AgentRuntimeError, WorkflowValidationError
+from agentruntime.models.approval import ApprovalStatus
 from agentruntime.models.execution import RunStatus
 from agentruntime.models.workflow import WorkflowDefinition
 from agentruntime.replay.models import ReplayMode
@@ -59,6 +61,7 @@ def _approval_to_response(rec: Any) -> ApprovalSummaryResponse:
         approval_id=req.approval_id,
         run_id=req.run_id,
         step_run_id=req.step_run_id,
+        step_id=rec.step_id,
         logical_operation_id=req.logical_operation_id,
         tool_name=req.tool_name,
         tool_version=req.tool_version,
@@ -68,10 +71,23 @@ def _approval_to_response(rec: Any) -> ApprovalSummaryResponse:
         policy_version=req.policy_version,
         status=req.status.value,
         reason=req.reason,
+        requested_at=req.requested_at,
         expires_at=req.expires_at,
+        decided_at=req.decided_at,
         decided_by=req.decided_by,
         decision_note=req.decision_note,
     )
+
+
+def _capabilities_for_role(role: ApiRole, *, allow_workflow_registration: bool) -> list[str]:
+    caps = ["inspect", "replay", "view_approvals", "view_tools"]
+    if role in {ApiRole.EXECUTOR, ApiRole.OPERATOR}:
+        caps.extend(["submit_run", "resume_run", "cancel_run"])
+    if role is ApiRole.OPERATOR:
+        caps.append("decide_approval")
+        if allow_workflow_registration:
+            caps.append("register_workflow")
+    return caps
 
 
 def create_app(
@@ -221,6 +237,20 @@ def create_app(
     @app.get("/api/v1/runtime/version", response_model=VersionResponse, tags=["runtime"])
     async def runtime_version() -> VersionResponse:
         return VersionResponse(version=__version__)
+
+    @app.get("/api/v1/auth/me", response_model=AuthMeResponse, tags=["auth"])
+    async def auth_me(
+        principal: AuthPrincipal = Depends(require_reader),
+    ) -> AuthMeResponse:
+        """Return server-derived actor identity and capability summary (never tokens)."""
+        return AuthMeResponse(
+            actor_id=principal.actor_id,
+            role=principal.role.value,
+            capabilities=_capabilities_for_role(
+                principal.role,
+                allow_workflow_registration=cfg.allow_workflow_registration,
+            ),
+        )
 
     @app.get(
         "/api/v1/runtime/status",
@@ -538,7 +568,7 @@ def create_app(
         return RunAcceptedResponse(
             run_id=res.run_id,
             status=res.status.value,
-            workflow_version_id=ins.workflow_version,
+            workflow_version_id=ins.workflow_version_id,
             deduplicated=False,
         )
 
@@ -668,9 +698,29 @@ def create_app(
     )
     async def list_approvals(
         run_id: str | None = Query(default=None, max_length=128),
+        status: str | None = Query(default="requested"),
+        limit: int = Query(default=100, ge=1, le=cfg.max_page_size),
+        offset: int = Query(default=0, ge=0),
         _principal: AuthPrincipal = Depends(require_reader),
     ) -> list[ApprovalSummaryResponse]:
-        items = await service.list_pending_approvals(run_id=run_id)
+        if status is None or status == "requested":
+            items = await service.list_pending_approvals(run_id=run_id)
+            return [_approval_to_response(rec) for rec in items[offset : offset + limit]]
+        status_enum: ApprovalStatus | None = None
+        if status != "all":
+            try:
+                status_enum = ApprovalStatus(status)
+            except ValueError as exc:
+                raise AgentRuntimeError(
+                    f"Unknown approval status filter '{status}'.",
+                    code="INVALID_APPROVAL_STATUS_FILTER",
+                ) from exc
+        items = await service.list_approvals(
+            run_id=run_id,
+            status=status_enum,
+            limit=limit,
+            offset=offset,
+        )
         return [_approval_to_response(rec) for rec in items]
 
     @app.get(

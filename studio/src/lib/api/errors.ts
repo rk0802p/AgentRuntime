@@ -1,5 +1,12 @@
 export type StudioErrorKind =
-  "unauthorized" | "forbidden" | "network" | "timeout" | "aborted" | "malformed_response" | "http";
+  | "unauthorized"
+  | "forbidden"
+  | "conflict"
+  | "network"
+  | "timeout"
+  | "aborted"
+  | "malformed_response"
+  | "http";
 
 export class StudioApiError extends Error {
   readonly kind: StudioErrorKind;
@@ -31,4 +38,15 @@ export function isAuthFailure(error: unknown): boolean {
 
 export function isNetworkUnavailable(error: unknown): boolean {
   return error instanceof StudioApiError && (error.kind === "network" || error.kind === "timeout");
+}
+
+/**
+ * True when a mutating request may have committed on the server even though
+ * the client did not receive a reliable acknowledgment.
+ */
+export function isAmbiguousMutationError(error: unknown): boolean {
+  return (
+    error instanceof StudioApiError &&
+    (error.kind === "network" || error.kind === "timeout" || error.kind === "malformed_response")
+  );
 }

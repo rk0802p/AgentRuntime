@@ -1,10 +1,16 @@
-import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/AuthContext";
 import { isAuthFailure, StudioApiError } from "@/lib/api/errors";
 import { STUDIO_CONFIG } from "@/lib/configuration/config";
-import { queryKeys, type EventListKeyParams } from "@/lib/query/keys";
+import { queryKeys, type ApprovalListKeyParams, type EventListKeyParams } from "@/lib/query/keys";
 import { getRunStatusMeta } from "@/lib/formatting/format";
+import type {
+  ApprovalDecisionRequest,
+  CancelRunRequest,
+  ReplayRequest,
+  RunSubmitRequest,
+} from "@/types/api";
 
 /**
  * Shared health query (unauthenticated).
@@ -28,6 +34,14 @@ function useDisconnectOnUnauthorized(error: unknown) {
       disconnect(error);
     }
   }, [disconnect, error, isAuthenticated]);
+}
+
+function useSessionRef(sessionId: number) {
+  const ref = useRef(sessionId);
+  useEffect(() => {
+    ref.current = sessionId;
+  }, [sessionId]);
+  return ref;
 }
 
 export function useRuntimeStatusQuery(enabled = true) {
@@ -220,4 +234,209 @@ export function useRunMetricsQuery(runId: string | null | undefined) {
   });
   useDisconnectOnUnauthorized(query.error);
   return query;
+}
+
+// ---------------------------------------------------------------------------
+// Stage 14C — Approvals, tools & session-scoped operational mutations
+// ---------------------------------------------------------------------------
+
+export function useApprovalsQuery(params: ApprovalListKeyParams, poll = true) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const query = useQuery({
+    queryKey: queryKeys.approvals(sessionId, params),
+    queryFn: ({ signal }) => apiClient.listApprovals(params, { signal }),
+    enabled: isAuthenticated,
+    staleTime: 5_000,
+    refetchInterval: (q) => {
+      if (!isAuthenticated || !poll || q.state.status === "error") {
+        return false;
+      }
+      if (params.status === "requested" || params.status === "all" || !params.status) {
+        return 10_000;
+      }
+      return false;
+    },
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useApprovalDetailQuery(approvalId: string | null | undefined) {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const id = approvalId?.trim() ?? "";
+  const query = useQuery({
+    queryKey: queryKeys.approvalDetail(sessionId, id),
+    queryFn: ({ signal }) => apiClient.getApproval(id, { signal }),
+    enabled: isAuthenticated && id.length > 0,
+    staleTime: 5_000,
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+export function useToolsQuery() {
+  const { apiClient, sessionId, isAuthenticated } = useAuth();
+  const query = useQuery({
+    queryKey: queryKeys.tools(sessionId),
+    queryFn: ({ signal }) => apiClient.listTools({ signal }),
+    enabled: isAuthenticated,
+    staleTime: STUDIO_CONFIG.polling.workflowsStaleMs,
+    retry: (count, err) => !isAuthFailure(err) && count < 1,
+  });
+  useDisconnectOnUnauthorized(query.error);
+  return query;
+}
+
+/**
+ * Submit a durable run (defaults to 202 Accepted submit-only).
+ * Never auto-retries mutations; caller preserves idempotency_key across manual retries.
+ */
+export function useSubmitRunMutation() {
+  const { apiClient, sessionId, disconnect } = useAuth();
+  const queryClient = useQueryClient();
+  const sessionRef = useSessionRef(sessionId);
+
+  return useMutation({
+    retry: false,
+    mutationFn: async (body: RunSubmitRequest) => {
+      const startedSession = sessionRef.current;
+      const result = await apiClient.submitRun(body);
+      return { result, startedSession };
+    },
+    onSuccess: ({ startedSession }) => {
+      if (sessionRef.current !== startedSession) return;
+      void queryClient.invalidateQueries({ queryKey: ["session", startedSession, "runs"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metrics(startedSession) });
+    },
+    onError: (err) => {
+      if (err instanceof StudioApiError && err.kind === "unauthorized") {
+        disconnect(err);
+      }
+    },
+  });
+}
+
+export function useResumeRunMutation() {
+  const { apiClient, sessionId, disconnect } = useAuth();
+  const queryClient = useQueryClient();
+  const sessionRef = useSessionRef(sessionId);
+
+  return useMutation({
+    retry: false,
+    mutationFn: async (runId: string) => {
+      const startedSession = sessionRef.current;
+      const result = await apiClient.resumeRun(runId);
+      return { result, startedSession, runId };
+    },
+    onSettled: (data, _err, runId) => {
+      const targetSession = data?.startedSession ?? sessionId;
+      if (sessionRef.current !== targetSession) return;
+      void queryClient.invalidateQueries({ queryKey: ["session", targetSession, "run", runId] });
+      void queryClient.invalidateQueries({ queryKey: ["session", targetSession, "runs"] });
+      void queryClient.invalidateQueries({ queryKey: ["session", targetSession, "approvals"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metrics(targetSession) });
+    },
+    onError: (err) => {
+      if (err instanceof StudioApiError && err.kind === "unauthorized") {
+        disconnect(err);
+      }
+    },
+  });
+}
+
+export function useCancelRunMutation() {
+  const { apiClient, sessionId, disconnect } = useAuth();
+  const queryClient = useQueryClient();
+  const sessionRef = useSessionRef(sessionId);
+
+  return useMutation({
+    retry: false,
+    mutationFn: async ({ runId, body }: { runId: string; body: CancelRunRequest }) => {
+      const startedSession = sessionRef.current;
+      const result = await apiClient.cancelRun(runId, body);
+      return { result, startedSession, runId };
+    },
+    onSettled: (data, _err, vars) => {
+      const targetSession = data?.startedSession ?? sessionId;
+      if (sessionRef.current !== targetSession) return;
+      void queryClient.invalidateQueries({
+        queryKey: ["session", targetSession, "run", vars.runId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["session", targetSession, "runs"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metrics(targetSession) });
+    },
+    onError: (err) => {
+      if (err instanceof StudioApiError && err.kind === "unauthorized") {
+        disconnect(err);
+      }
+    },
+  });
+}
+
+export function useDecideApprovalMutation() {
+  const { apiClient, sessionId, disconnect } = useAuth();
+  const queryClient = useQueryClient();
+  const sessionRef = useSessionRef(sessionId);
+
+  return useMutation({
+    retry: false,
+    mutationFn: async ({
+      approvalId,
+      body,
+      runId,
+    }: {
+      approvalId: string;
+      body: ApprovalDecisionRequest;
+      runId?: string;
+    }) => {
+      const startedSession = sessionRef.current;
+      const result = await apiClient.decideApproval(approvalId, body);
+      return { result, startedSession, runId: runId ?? result.run_id };
+    },
+    onSettled: (data, _err, vars) => {
+      const targetSession = data?.startedSession ?? sessionId;
+      if (sessionRef.current !== targetSession) return;
+      void queryClient.invalidateQueries({ queryKey: ["session", targetSession, "approvals"] });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.approvalDetail(targetSession, vars.approvalId),
+      });
+      const targetRunId = vars.runId ?? data?.runId;
+      if (targetRunId) {
+        void queryClient.invalidateQueries({
+          queryKey: ["session", targetSession, "run", targetRunId],
+        });
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metrics(targetSession) });
+    },
+    onError: (err) => {
+      if (err instanceof StudioApiError && err.kind === "unauthorized") {
+        disconnect(err);
+      }
+    },
+  });
+}
+
+/**
+ * Side-effect-free historical replay verification.
+ * Exposed as HTTP POST by the API, but strictly read-only in runtime semantics.
+ */
+export function useReplayRunMutation() {
+  const { apiClient, sessionId, disconnect } = useAuth();
+  const sessionRef = useSessionRef(sessionId);
+
+  return useMutation({
+    retry: false,
+    mutationFn: async ({ runId, body }: { runId: string; body?: ReplayRequest }) => {
+      const startedSession = sessionRef.current;
+      const result = await apiClient.replayRun(runId, body);
+      return { result, startedSession };
+    },
+    onError: (err) => {
+      if (err instanceof StudioApiError && err.kind === "unauthorized") {
+        disconnect(err);
+      }
+    },
+  });
 }

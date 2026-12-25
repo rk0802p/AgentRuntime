@@ -1,29 +1,45 @@
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, GitBranch, History, ShieldAlert, Activity } from "lucide-react";
-import { RequireSession } from "@/features/auth/RequireSession";
 import {
+  Activity,
+  ArrowLeft,
+  Ban,
+  GitBranch,
+  History,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+} from "lucide-react";
+import { RequireSession } from "@/features/auth/RequireSession";
+import { useAuth } from "@/features/auth/AuthContext";
+import {
+  useCancelRunMutation,
+  useResumeRunMutation,
   useRunAttemptsQuery,
   useRunDetailQuery,
   useRunEventsQuery,
   useRunTraceQuery,
   useWorkflowDetailQuery,
 } from "@/lib/query/hooks";
-import { StudioApiError } from "@/lib/api/errors";
+import { isAmbiguousMutationError, StudioApiError } from "@/lib/api/errors";
+import { getRunActionAvailability } from "@/lib/operations/actionPolicy";
 import { getRunStatusMeta } from "@/lib/formatting/format";
+import { Button } from "@/components/ui/Button";
 import { CodeId } from "@/components/ui/CodeId";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { EmptyState, ErrorState, LoadingSkeleton, Notice } from "@/components/ui/States";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { WorkflowDagCanvas } from "@/features/workflows/graph/WorkflowDagCanvas";
 import { StepInspectorPanel } from "@/features/runs/inspector/StepInspectorPanel";
 import { EventTimelinePanel } from "@/features/events/EventTimelinePanel";
 import { TraceExplorerPanel } from "@/features/traces/TraceExplorerPanel";
+import { ReplayPanel } from "@/features/replay/ReplayPanel";
 import type { EventItemResponse } from "@/types/api";
 
-type InspectorTab = "execution" | "events" | "traces";
+type InspectorTab = "execution" | "events" | "traces" | "replay";
 
 function parseTab(raw: string | null): InspectorTab {
-  if (raw === "events" || raw === "traces") {
+  if (raw === "events" || raw === "traces" || raw === "replay") {
     return raw;
   }
   return "execution";
@@ -31,6 +47,7 @@ function parseTab(raw: string | null): InspectorTab {
 
 function RunInspectorContent() {
   const { runId = "" } = useParams<{ runId: string }>();
+  const { hasCapability, sessionId } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const activeTab = parseTab(searchParams.get("tab"));
@@ -41,7 +58,17 @@ function RunInspectorContent() {
   const [eventStepFilter, setEventStepFilter] = useState("");
   const [eventTypePrefix, setEventTypePrefix] = useState("");
   const [eventOffset, setEventOffset] = useState(0);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("Cancellation requested via Studio.");
+  const [opFeedback, setOpFeedback] = useState<{
+    tone: "success" | "warning" | "danger" | "info";
+    title: string;
+    message: string;
+  } | null>(null);
   const eventLimit = 50;
+
+  const resumeMutation = useResumeRunMutation();
+  const cancelMutation = useCancelRunMutation();
 
   const runQuery = useRunDetailQuery(runId, true);
   const run = runQuery.data;
@@ -138,6 +165,84 @@ function RunInspectorContent() {
     updateParams({ tab: "events", step: stepId });
   }
 
+  const actions = run ? getRunActionAvailability(run.status, hasCapability) : null;
+
+  async function handleResume() {
+    if (!run || resumeMutation.isPending) return;
+    setOpFeedback(null);
+    try {
+      const { result } = await resumeMutation.mutateAsync(run.run_id);
+      setOpFeedback({
+        tone: result.status === "succeeded" ? "success" : "info",
+        title: `Run transition acknowledged: ${result.status}`,
+        message: "Execution state refreshed from authoritative SQLite records.",
+      });
+    } catch (err) {
+      if (isAmbiguousMutationError(err)) {
+        setOpFeedback({
+          tone: "warning",
+          title: "Resume outcome unknown",
+          message:
+            "The request timed out or lost connection. Aborting a browser fetch does not cancel server work — refreshing persisted run state before retrying.",
+        });
+      } else if (err instanceof StudioApiError && err.kind === "conflict") {
+        setOpFeedback({
+          tone: "warning",
+          title: "Execution conflict",
+          message: `${err.message} (${err.code}).`,
+        });
+      } else if (err instanceof StudioApiError && err.kind === "forbidden") {
+        setOpFeedback({
+          tone: "danger",
+          title: "Permission denied (403)",
+          message: err.message,
+        });
+      } else {
+        setOpFeedback({
+          tone: "danger",
+          title: "Unable to resume run",
+          message: err instanceof StudioApiError ? err.message : "Resume request failed.",
+        });
+      }
+      void runQuery.refetch();
+    }
+  }
+
+  async function handleConfirmCancel() {
+    if (!run || cancelMutation.isPending) return;
+    setOpFeedback(null);
+    try {
+      await cancelMutation.mutateAsync({
+        runId: run.run_id,
+        body: { reason: cancelReason.trim() || "Cancellation requested via Studio." },
+      });
+      setCancelOpen(false);
+      setOpFeedback({
+        tone: "info",
+        title: "Cancellation requested",
+        message:
+          "The backend durably recorded a cooperative cancellation request. The UI reflects the actual persisted status once the scheduler observes it (cancellation is not rollback).",
+      });
+    } catch (err) {
+      setCancelOpen(false);
+      if (isAmbiguousMutationError(err)) {
+        setOpFeedback({
+          tone: "warning",
+          title: "Cancellation request outcome unknown",
+          message:
+            "The network response was lost. Refreshing authoritative run state before offering another request.",
+        });
+      } else {
+        setOpFeedback({
+          tone: "danger",
+          title: "Cancellation request rejected",
+          message: err instanceof StudioApiError ? err.message : "Cancel request failed.",
+        });
+      }
+      void runQuery.refetch();
+    }
+  }
+
   if (runQuery.isLoading) {
     return <LoadingSkeleton rows={8} />;
   }
@@ -232,14 +337,72 @@ function RunInspectorContent() {
             </div>
           </dl>
         </div>
+
+        {/* Operational controls toolbar (capability- & state-aware; backend remains authoritative) */}
+        <div
+          aria-label="Run operational controls"
+          className="flex flex-wrap items-center gap-2 pt-1"
+        >
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!actions?.canResume || resumeMutation.isPending}
+            title={actions?.resumeDisabledReason ?? undefined}
+            onClick={() => void handleResume()}
+          >
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            {resumeMutation.isPending ? "Executing…" : (actions?.resumeLabel ?? "Resume")}
+          </Button>
+
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={!actions?.canCancel || cancelMutation.isPending}
+            title={actions?.cancelDisabledReason ?? undefined}
+            onClick={() => setCancelOpen(true)}
+          >
+            <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+            {cancelMutation.isPending ? "Requesting…" : "Request Cancel"}
+          </Button>
+
+          <Button size="sm" variant="secondary" onClick={() => updateParams({ tab: "replay" })}>
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            Replay Verify
+          </Button>
+
+          {run.status === "waiting_approval" ? (
+            <Link
+              to={`/approvals?run_id=${encodeURIComponent(run.run_id)}&status=requested`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-2.5 text-xs font-medium text-[var(--status-warning-fg)] hover:opacity-90"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+              Review Pending Approval
+            </Link>
+          ) : null}
+        </div>
       </div>
+
+      {opFeedback ? (
+        <Notice tone={opFeedback.tone} title={opFeedback.title}>
+          {opFeedback.message}
+        </Notice>
+      ) : null}
 
       {/* Contextual reliability notices derived strictly from backend state */}
       {run.status === "waiting_approval" ? (
         <Notice tone="warning" title="Run paused awaiting human approval">
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex flex-wrap items-center gap-1.5">
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Inspection is read-only in Stage 14B. Approve/reject actions arrive in Stage 14C.
+            <span>
+              Review and decide this request in the{" "}
+              <Link
+                to={`/approvals?run_id=${encodeURIComponent(run.run_id)}&status=requested`}
+                className="font-medium underline"
+              >
+                Approval Inbox
+              </Link>
+              . Approval does not auto-resume; click Start/Resume afterward.
+            </span>
           </span>
         </Notice>
       ) : null}
@@ -297,6 +460,7 @@ function RunInspectorContent() {
               label: `Traces (${traceQuery.data?.trace_segments.length ?? 0})`,
               icon: Activity,
             },
+            { id: "replay", label: "Replay Verify", icon: RotateCcw },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -381,8 +545,9 @@ function RunInspectorContent() {
           onSelectEvent={handleSelectEvent}
           onRetry={() => void eventsQuery.refetch()}
         />
-      ) : (
+      ) : activeTab === "traces" ? (
         <TraceExplorerPanel
+          key={`${sessionId}:${runId}`}
           trace={traceQuery.data}
           isLoading={traceQuery.isLoading}
           onSelectStep={(stepId) => {
@@ -390,7 +555,37 @@ function RunInspectorContent() {
             updateParams({ tab: "execution", step: stepId });
           }}
         />
+      ) : (
+        <ReplayPanel runId={run.run_id} />
       )}
+
+      <ConfirmDialog
+        open={cancelOpen}
+        title="Request Cooperative Cancellation"
+        description="Cancellation sends a durable request to the runtime. Running Python handlers may not stop instantaneously, external side effects may already have occurred, and cancellation is NOT a rollback."
+        confirmLabel="Request Cancel"
+        variant="danger"
+        isPending={cancelMutation.isPending}
+        onConfirm={() => void handleConfirmCancel()}
+        onCancel={() => setCancelOpen(false)}
+      >
+        <div>
+          <label
+            htmlFor="cancel-run-reason"
+            className="block text-xs font-medium text-[var(--text-secondary)]"
+          >
+            Reason
+          </label>
+          <input
+            id="cancel-run-reason"
+            type="text"
+            maxLength={512}
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            className="mt-1 h-8 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)]"
+          />
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

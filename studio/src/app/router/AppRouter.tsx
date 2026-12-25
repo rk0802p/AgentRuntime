@@ -7,7 +7,7 @@ import { RunsPage } from "@/features/runs/RunsPage";
 import { DiagnosticsPage } from "@/features/diagnostics/DiagnosticsPage";
 import { LoadingSkeleton } from "@/components/ui/States";
 
-// Lazy-load graph & execution inspector routes so the initial bundle stays lean.
+// Lazy-load graph, execution inspector, approvals & tools routes to keep initial bundle lean.
 const WorkflowDetailPage = lazy(() =>
   import("@/features/workflows/pages/WorkflowDetailPage").then((m) => ({
     default: m.WorkflowDetailPage,
@@ -16,6 +16,16 @@ const WorkflowDetailPage = lazy(() =>
 const RunInspectorPage = lazy(() =>
   import("@/features/runs/pages/RunInspectorPage").then((m) => ({
     default: m.RunInspectorPage,
+  })),
+);
+const ApprovalsPage = lazy(() =>
+  import("@/features/approvals/ApprovalsPage").then((m) => ({
+    default: m.ApprovalsPage,
+  })),
+);
+const ToolsPage = lazy(() =>
+  import("@/features/tools/ToolsPage").then((m) => ({
+    default: m.ToolsPage,
   })),
 );
 
@@ -40,6 +50,22 @@ export function AppRouter() {
             element={
               <Suspense fallback={<LoadingSkeleton rows={6} />}>
                 <RunInspectorPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="approvals"
+            element={
+              <Suspense fallback={<LoadingSkeleton rows={6} />}>
+                <ApprovalsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="tools"
+            element={
+              <Suspense fallback={<LoadingSkeleton rows={5} />}>
+                <ToolsPage />
               </Suspense>
             }
           />

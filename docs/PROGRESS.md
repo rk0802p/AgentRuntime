@@ -125,3 +125,18 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
 - All 14 mandatory stages (0–13) are complete locally at `v0.1.0` on branch `main`.
 - Awaiting explicit user permission before any `git push`, Git tag, PyPI upload, or GitHub release.
 - Stage 14 (optional visual dashboard) is out of scope unless explicitly requested.
+
+
+## Stage 14C — Operational Controls, Persistent Approvals & Replay Verification
+
+- **Backend (minimal additive + bug fix):**
+  - Fixed `POST /api/v1/runs/{run_id}/resume` returning `ins.workflow_version` instead of `ins.workflow_version_id`.
+  - Added `GET /api/v1/auth/me` returning server-derived `{ actor_id, role, capabilities }` (never tokens).
+  - Added `SQLitePersistence.list_approvals()` / `ApplicationService.list_approvals()` and optional `status`, `limit`, `offset` params on `GET /api/v1/approvals` (default `status="requested"`).
+  - Added `tests/integration/test_stage14c_api.py` covering `auth/me`, RBAC `401`/`403`, idempotent `202` submit, `workflow_version_id` on `GET`/`resume`, approval status filter, server-derived `decided_by`, and side-effect-free replay.
+- **Studio (`studio/`):**
+  - Persistent Approval Inbox & decision review (`/approvals`), version-pinned `SubmitRunDialog` (`202 Accepted` default, stable `idempotency_key`), server-confirmed Start/Resume & cooperative Cancel (`ConfirmDialog`, `retry: false`), side-effect-free `ReplayPanel`, and read-only Tool Registry (`/tools`).
+  - Stage 14B closure: tightened JSONL nanosecond timestamp regex + `Number.isSafeInteger`, keyed `TraceExplorerPanel` by `${sessionId}:${runId}`, added unrelated-trace warning banner.
+  - Unit tests: `46 passed` across `7` files (`tests/unit/stage14c-operations.test.tsx`).
+  - Playwright E2E (`msedge`, live FastAPI + built `dist/`): `stage14c-operations.spec.ts` (`1 passed`, `6.2s`) + `studio.spec.ts` (`1 passed`, `6.2s`).
+  - Production build: initial JS `379.27 kB` (`112.75 kB` gzip); lazy `ApprovalsPage` `12.47 kB` (`3.84 kB` gzip), `ToolsPage` `4.32 kB` (`1.53 kB` gzip), `WorkflowDetailPage` `18.10 kB` (`5.09 kB` gzip), `RunInspectorPage` `49.19 kB` (`12.54 kB` gzip).

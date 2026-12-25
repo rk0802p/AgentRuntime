@@ -1,20 +1,25 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, ChevronRight, Lock } from "lucide-react";
+import { ArrowLeft, ChevronRight, Lock, Send } from "lucide-react";
 import { RequireSession } from "@/features/auth/RequireSession";
+import { useAuth } from "@/features/auth/AuthContext";
 import { useRunsQuery, useWorkflowDetailQuery } from "@/lib/query/hooks";
 import { StudioApiError } from "@/lib/api/errors";
 import { formatTimestamp, getRunStatusMeta } from "@/lib/formatting/format";
+import { Button } from "@/components/ui/Button";
 import { CodeId } from "@/components/ui/CodeId";
 import { SafeJsonInspector } from "@/components/ui/SafeJsonInspector";
 import { EmptyState, ErrorState, LoadingSkeleton, Notice } from "@/components/ui/States";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { WorkflowDagCanvas } from "@/features/workflows/graph/WorkflowDagCanvas";
 import { getStepHandlerLabel } from "@/features/workflows/graph/workflowGraph";
+import { SubmitRunDialog } from "@/features/runs/components/SubmitRunDialog";
 
 function WorkflowDetailContent() {
   const { workflowId = "" } = useParams<{ workflowId: string }>();
+  const { hasCapability } = useAuth();
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [submitOpen, setSubmitOpen] = useState(false);
 
   const detailQuery = useWorkflowDetailQuery(workflowId);
   const workflow = detailQuery.data;
@@ -100,7 +105,21 @@ function WorkflowDetailContent() {
             )}
           </div>
 
-          <div className="flex flex-col items-start gap-1 text-xs text-[var(--text-secondary)] sm:items-end">
+          <div className="flex flex-col items-start gap-2 text-xs text-[var(--text-secondary)] sm:items-end">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!hasCapability("submit_run")}
+              title={
+                hasCapability("submit_run")
+                  ? "Submit a new durable run pinned to this exact workflow version"
+                  : "Requires executor or operator role"
+              }
+              onClick={() => setSubmitOpen(true)}
+            >
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+              Submit Run
+            </Button>
             <div className="flex items-center gap-1.5">
               <span className="text-[var(--text-muted)]">Version ID</span>
               <CodeId value={workflow.workflow_version_id} label="workflow version ID" />
@@ -359,6 +378,8 @@ function WorkflowDetailContent() {
           />
         </div>
       </details>
+
+      <SubmitRunDialog open={submitOpen} workflow={workflow} onClose={() => setSubmitOpen(false)} />
     </div>
   );
 }

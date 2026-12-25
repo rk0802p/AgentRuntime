@@ -46,6 +46,19 @@ function makeFakeClient(overrides: Partial<StudioApiClient> = {}): StudioApiClie
     }),
     getRunTrace: vi.fn(),
     getRunMetrics: vi.fn(),
+    getAuthMe: vi.fn().mockResolvedValue({
+      actor_id: "test-reader",
+      role: "reader",
+      capabilities: ["inspect", "replay", "view_approvals", "view_tools"],
+    }),
+    listApprovals: vi.fn().mockResolvedValue([]),
+    getApproval: vi.fn(),
+    decideApproval: vi.fn(),
+    submitRun: vi.fn(),
+    resumeRun: vi.fn(),
+    cancelRun: vi.fn(),
+    replayRun: vi.fn(),
+    listTools: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }

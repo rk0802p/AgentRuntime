@@ -282,6 +282,13 @@ def main() -> None:
                 security_policy=policy,
             )
         )
+        service.functions.register("math.double", lambda inp: {"doubled": int(inp["x"]) * 2})
+        service.functions.register("action.sensitive", lambda inp: {"done": inp["msg"]})
+        service.functions.register(
+            "demo.fail",
+            lambda _inp: (_ for _ in ()).throw(RuntimeError("Simulated deterministic failure")),
+        )
+        service.functions.register("demo.flaky", lambda _inp: {"ok": True})
         api_cfg = ApiConfiguration(
             host=host,
             port=port,

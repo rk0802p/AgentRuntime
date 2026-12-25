@@ -36,6 +36,17 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
 
   const activeTraceId = selectedTraceId || traceIds[0] || "";
 
+  const knownTraceIds = useMemo(
+    () => new Set((trace?.trace_segments ?? []).map((seg) => seg.trace_id)),
+    [trace?.trace_segments],
+  );
+
+  const unrelatedTraceWarning =
+    importedSpans.length > 0 &&
+    activeTraceId.length > 0 &&
+    knownTraceIds.size > 0 &&
+    !knownTraceIds.has(activeTraceId);
+
   const waterfall = useMemo(
     () => buildTraceWaterfall(importedSpans, activeTraceId || undefined),
     [activeTraceId, importedSpans],
@@ -103,6 +114,14 @@ export function TraceExplorerPanel({ trace, isLoading, onSelectStep }: TraceExpl
         telemetry written out-of-band by <code className="font-mono">LocalJsonSpanExporter</code>.
         Missing or incomplete telemetry does not mean the workflow run failed.
       </Notice>
+
+      {unrelatedTraceWarning ? (
+        <Notice tone="warning" title="Imported trace does not match this run">
+          Trace <code className="font-mono">{activeTraceId}</code> is not listed in this run&apos;s
+          persisted trace segments. Verify you imported the export for this run to avoid
+          misattributing spans.
+        </Notice>
+      ) : null}
 
       {/* Persisted trace segments from GET /api/v1/runs/{run_id}/trace */}
       <section className="space-y-2.5">

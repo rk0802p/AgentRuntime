@@ -18,6 +18,7 @@ from agentruntime.core.context import ExecutionResult, InMemoryRunContext
 from agentruntime.core.engine import ExecutionEngine
 from agentruntime.core.workflow import validate_workflow_structure
 from agentruntime.exceptions import AgentRuntimeError, PersistenceError, RecoveryError
+from agentruntime.models.approval import ApprovalStatus
 from agentruntime.models.common import sha256_hex
 from agentruntime.models.execution import RunStatus, StepAttempt
 from agentruntime.models.workflow import WorkflowDefinition, WorkflowVersion
@@ -682,6 +683,23 @@ class ApplicationService:
     ) -> list[PersistedApprovalRecord]:
         """List pending human approval requests."""
         return await self.persistence.list_pending_approvals(run_id=run_id)
+
+    async def list_approvals(
+        self,
+        *,
+        run_id: str | None = None,
+        status: ApprovalStatus | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[PersistedApprovalRecord]:
+        """List approval requests with optional status/run filtering and bounded pagination."""
+        bounded_limit = max(1, min(limit, self.config.max_page_size))
+        return await self.persistence.list_approvals(
+            run_id=run_id,
+            status=status,
+            limit=bounded_limit,
+            offset=max(0, offset),
+        )
 
     async def get_approval(self, approval_id: str) -> PersistedApprovalRecord:
         """Inspect a single persisted approval request."""
