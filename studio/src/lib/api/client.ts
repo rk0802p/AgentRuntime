@@ -47,6 +47,20 @@ import type {
   WorkflowSummary,
 } from "@/types/api";
 
+export function parseTotalCountHeader(headers: Headers): number | null {
+  const raw = headers.get("x-total-count");
+  if (!raw) {
+    return null;
+  }
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export interface PagedList<T> {
+  items: T[];
+  totalCount: number | null;
+}
+
 export interface ApiClientOptions {
   baseUrl?: string;
   timeoutMs?: number;
@@ -184,7 +198,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
   const fetchImpl =
     options.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
-  async function requestJson(path: string, reqOpts: RequestOptions = {}): Promise<unknown> {
+  async function requestJsonWithHeaders(
+    path: string,
+    reqOpts: RequestOptions = {},
+  ): Promise<{ data: unknown; headers: Headers }> {
     const url = `${baseUrl}${path}`;
     const timeoutMs = reqOpts.timeoutMs ?? defaultTimeoutMs;
     const controller = new AbortController();
@@ -254,7 +271,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       }
 
       try {
-        return JSON.parse(rawText) as unknown;
+        return { data: JSON.parse(rawText) as unknown, headers: response.headers };
       } catch {
         throw new StudioApiError({
           kind: "malformed_response",
@@ -291,6 +308,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       clearTimeout(timer);
       reqOpts.signal?.removeEventListener("abort", onExternalAbort);
     }
+  }
+
+  async function requestJson(path: string, reqOpts: RequestOptions = {}): Promise<unknown> {
+    const result = await requestJsonWithHeaders(path, reqOpts);
+    return result.data;
   }
 
   return {
@@ -331,27 +353,49 @@ export function createApiClient(options: ApiClientOptions = {}) {
       params: ListWorkflowsParams = {},
       reqOpts: RequestOptions = {},
     ): Promise<WorkflowSummary[]> {
+      const page = await this.listWorkflowsPage(params, reqOpts);
+      return page.items;
+    },
+
+    async listWorkflowsPage(
+      params: ListWorkflowsParams = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<PagedList<WorkflowSummary>> {
       const qs = buildQueryString({
         limit: params.limit ?? STUDIO_CONFIG.defaultPageSize,
         offset: params.offset ?? 0,
         search: params.search?.trim() || undefined,
       });
-      const data = await requestJson(`/api/v1/workflows${qs}`, reqOpts);
-      return parseWorkflowList(data);
+      const { data, headers } = await requestJsonWithHeaders(`/api/v1/workflows${qs}`, reqOpts);
+      return {
+        items: parseWorkflowList(data),
+        totalCount: parseTotalCountHeader(headers),
+      };
     },
 
     async listRuns(
       params: ListRunsParams = {},
       reqOpts: RequestOptions = {},
     ): Promise<RunListItem[]> {
+      const page = await this.listRunsPage(params, reqOpts);
+      return page.items;
+    },
+
+    async listRunsPage(
+      params: ListRunsParams = {},
+      reqOpts: RequestOptions = {},
+    ): Promise<PagedList<RunListItem>> {
       const qs = buildQueryString({
         limit: params.limit ?? STUDIO_CONFIG.defaultPageSize,
         offset: params.offset ?? 0,
         status: params.status ?? null,
         workflow_name: params.workflowName ?? null,
       });
-      const data = await requestJson(`/api/v1/runs${qs}`, reqOpts);
-      return parseRunList(data);
+      const { data, headers } = await requestJsonWithHeaders(`/api/v1/runs${qs}`, reqOpts);
+      return {
+        items: parseRunList(data),
+        totalCount: parseTotalCountHeader(headers),
+      };
     },
 
     async getWorkflow(
