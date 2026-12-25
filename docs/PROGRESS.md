@@ -2,11 +2,11 @@
 
 ## Current status
 
-- Current stage: Stage 14B — Workflow Visualization, Execution Inspection and Observability (**AgentRuntime Studio**)
-- Overall progress: 14 / 14 mandatory stages verified (Stages 0–13) + Stage 14A & 14B complete (14C–14D pending)
+- Current stage: Stage 14D complete — **AgentRuntime** (`v0.1.0` Alpha) & **AgentRuntime Studio**
+- Overall progress: 14 / 14 mandatory stages verified (Stages 0–13) + Stages 14A–14D complete
 - Current branch: `main`
-- Last verified commit: `73bd0c3` (Stage 14A)
-- Last verification date: 2026-12-24
+- Last verified public CI commit: `13c7e74` (GitHub Actions run `51804576244`: `ubuntu-latest`, `windows-latest`, `Studio Frontend` all PASS)
+- Last verification date: 2026-12-25
 
 ## Completed stages
 
@@ -41,7 +41,7 @@
   - Stage 6 security policy engine & persistent human approval gates: typed versioned default-deny `SecurityPolicy`/`PolicyRule` (`security/policies.py`), deterministic `PolicyEvaluator` with explicit precedence (`security/evaluator.py`), restricted `FilesystemGuard` with canonical root/UNC/prefix/size enforcement (`security/filesystem.py`), centralized `redact_value`/`redact_text`/`redact_exception` (`security/redaction.py`), argument/result size enforcement (`security/permissions.py`), durable approval binding verification & trusted operator `ApprovalService` (`security/approvals.py`), `v004_security` migration (`policy_versions`, `approval_requests`, `approval_decisions`, `authorization_audit_records`), single scheduler authorization pipeline with `READY -> FAILED` pre-dispatch denial and `WAITING_APPROVAL` slot release, trusted operator methods on `ExecutionEngine`, and offline security demos (`examples/security_demos.py`).
   - Stage 7 model providers, bounded agent execution loop & runtime budgets: provider-independent `ModelProvider` protocol + `ProviderCapabilities` + `ProviderError` (`providers/base.py`), explicit `ProviderRegistry` (`providers/registry.py`), deterministic offline `MockModelProvider` deriving script position from persisted iteration index (`providers/mock.py`), optional stdlib-REST `GeminiProvider` (**implemented, live-unverified** offline; `providers/gemini.py`), `AgentBudgetLimits` + `compute_tool_call_signature` (`reliability/budgets.py`), `v005_agents` migration (`workflow_budgets`, `agent_sessions`, `agent_messages`, `model_calls`, `agent_tool_requests`, `budget_reservations`, plus `operation_ledger` rebuild dropping `UNIQUE(run_id, step_id)` for multi-tool agent steps), typed `AgentRepository` (`persistence/agent_repository.py`), durable `AgentLoopRunner` (`core/agent_loop.py`) with sequential multi-tool calls, Stage 6 policy/approval/ledger integration, unknown usage preservation (`has_unknown_usage=1`, never silently zeroed), structured output validation with bounded correction, repeated tool-call loop detection, and real subprocess crash recovery reusing committed model decisions without re-calling the provider.
 - Partially implemented capabilities: `GeminiProvider` is implemented and unit-tested offline against synthetic payloads, but live-unverified (no API credentials in offline environment).
-- Missing capabilities: Stages 8–14 (MCP, observability/replay, SDK/CLI/API, YAML, fault injection/benchmarks, release, optional dashboard).
+- Missing capabilities: None within v0.1.0 Alpha scope. See [LIMITATIONS.md](LIMITATIONS.md) for deliberate architectural and security boundaries.
 
 ## Verification results
 
@@ -122,9 +122,9 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
 
 ## Next actions
 
-- All 14 mandatory stages (0–13) are complete locally at `v0.1.0` on branch `main`.
-- Awaiting explicit user permission before any `git push`, Git tag, PyPI upload, or GitHub release.
-- Stage 14 (optional visual dashboard) is out of scope unless explicitly requested.
+- All 14 mandatory stages (0–13) and AgentRuntime Studio (Stages 14A–14D) are complete on branch `main`.
+- Public GitHub Actions CI passes on `main` (`13c7e74`, run `51804576244`).
+- No public GitHub release, tag, or PyPI package currently exists; awaiting explicit user approval for any replacement release.
 
 
 ## Stage 14C — Operational Controls, Persistent Approvals & Replay Verification
@@ -159,7 +159,7 @@ Measured on Windows 11, Python 3.11.9, CPU-only:
   - `uv run python scripts/release_smoke_test.py` (`SMOKE_OK version=0.1.0 replay=verified`).
   - `uv build` + archive inspection (`py.typed` + all 7 migration modules in wheel; zero `node_modules`/`studio/dist`/`.db`/`.env`) + isolated venv install (`CORE_WHEEL_OK 0.1.0`).
   - Studio: Prettier, ESLint, `tsc -b --noEmit`, **`48 passed`** across `8` Vitest files (`3.68s`), `vite build` (`816ms`, `112.78 kB` gzip entry JS).
-- **Portfolio documentation & assets:**
-  - Copied 8 curated screenshots to `docs/assets/screenshots/`.
-  - Created `docs/LOCAL_DEMO.md`, `docs/PORTFOLIO_GUIDE.md`, `docs/FINAL_VERIFICATION.md`, `docs/FINAL_BENCHMARKS.md`, `docs/INTERVIEW_GUIDE.md`.
-  - Updated `README.md`, `studio/README.md`, `docs/STUDIO_SECURITY.md`, `docs/LIMITATIONS.md`, `docs/ROADMAP.md`, `docs/REQUIREMENTS.md`.
+- **Public documentation & assets:**
+  - Curated 8 screenshots under `docs/assets/screenshots/`.
+  - Created `docs/LOCAL_DEMO.md`, `docs/FINAL_VERIFICATION.md`, and consolidated `docs/BENCHMARKS.md` and `docs/STUDIO_GUIDE.md`.
+  - Updated `README.md`, `studio/README.md`, `docs/STUDIO_SECURITY.md`, `docs/LIMITATIONS.md`, `docs/ROADMAP.md`, and `docs/REQUIREMENTS.md`.

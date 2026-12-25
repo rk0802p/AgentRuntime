@@ -208,7 +208,7 @@ Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resum
 | CLI (`agentruntime`) | Optional feature (`[cli]`), verified offline | Typer + Rich; clean `--json` stdout & exit codes |
 | Local REST API (`FastAPI`) | Optional feature (`[api]`), verified offline | Loopback `127.0.0.1` only; bearer-token RBAC (`202` requires explicit resume) |
 | Windows 11 verification | Verified | Python 3.11.9, CPU-only laptop |
-| Linux CI verification | Configured, remote execution not yet verified | `.github/workflows/ci.yml` covers `ubuntu-latest` + `windows-latest` |
+| Linux CI verification | Verified (remote CI passing) | `.github/workflows/ci.yml` (`ubuntu-latest`, `windows-latest`, `Studio Frontend`) passed on `13c7e74` ([run 51804576244](https://github.com/rk0802p/AgentRuntime/actions/runs/51804576244)) |
 | Distributed execution | Out of scope | Single executor per SQLite DB in `v0.1.0` |
 
 ## Verified Results & Benchmarks
@@ -224,7 +224,7 @@ Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resum
 
 ### Reproducible Benchmark Highlights
 
-Measured on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, `7,520.2 MB` RAM (`1,201.2 MB` available), SQLite `WAL + synchronous=FULL + foreign_keys=ON`, clean pre-sanitization release commit `1df7554` (`dirty: False`, raw artifacts under [`benchmarks/results/`](benchmarks/results/summaries/benchmark_summary.md); full table in [docs/FINAL_BENCHMARKS.md](docs/FINAL_BENCHMARKS.md)):
+Measured on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, `7,520.2 MB` RAM (`1,201.2 MB` available), SQLite `WAL + synchronous=FULL + foreign_keys=ON`, clean pre-sanitization release commit `1df7554` (`dirty: False`, raw artifacts under [`benchmarks/results/`](benchmarks/results/summaries/benchmark_summary.md); full table and historical baselines in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)):
 
 | Scenario | n | Median (ms) | p95 (ms) |
 |----------|---|-------------|----------|
@@ -271,19 +271,35 @@ uv build
 - **No universal exactly-once external execution:** Non-cooperative interrupted writes enter `UNKNOWN_OUTCOME`.
 - **Unencrypted SQLite at rest:** Secret redaction covers logs, traces, summaries, and error envelopes — not raw DB rows.
 - **Local loopback API only:** Static bearer tokens, no TLS, `202 Accepted` requires explicit `resume` (or `execute_now: true`).
-- **Live Gemini provider unverified** offline; **Linux CI** is configured in `.github/workflows/ci.yml` but not yet run remotely.
+- **Live Gemini provider unverified** offline; **remote CI** passes on `ubuntu-latest`, `windows-latest`, and `Studio Frontend` (commit `13c7e74`). No public GitHub release or PyPI package is currently published.
 
 Full details: [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## Documentation
 
-- [Studio Dashboard](studio/README.md) | [Local Demo](docs/LOCAL_DEMO.md) | [Portfolio Guide](docs/PORTFOLIO_GUIDE.md) | [Interview Guide](docs/INTERVIEW_GUIDE.md)
-- [Final Verification](docs/FINAL_VERIFICATION.md) | [Final Benchmarks](docs/FINAL_BENCHMARKS.md) | [Studio Architecture](docs/STUDIO_ARCHITECTURE.md) | [Studio API Mapping](docs/STUDIO_API_MAPPING.md) | [Studio Security](docs/STUDIO_SECURITY.md)
+**Getting Started**
+- [Local Demo](docs/LOCAL_DEMO.md) | [Release Notes v0.1.0](docs/RELEASE_NOTES_v0.1.0.md) | [Changelog](CHANGELOG.md)
+
+**Runtime Capabilities**
+- [SDK Guide](docs/SDK.md) | [CLI Guide](docs/CLI.md) | [API Guide](docs/API.md) | [MCP Integration](docs/MCP_INTEGRATION.md) | [Observability](docs/OBSERVABILITY.md) | [Replay](docs/REPLAY.md)
+
+**AgentRuntime Studio**
+- [Studio README](studio/README.md) | [Studio Guide](docs/STUDIO_GUIDE.md) | [Studio Architecture](docs/STUDIO_ARCHITECTURE.md) | [Studio API Mapping](docs/STUDIO_API_MAPPING.md) | [Studio Security](docs/STUDIO_SECURITY.md)
+
+**Architecture & Execution Semantics**
 - [Architecture](docs/ARCHITECTURE.md) | [Execution Semantics](docs/EXECUTION_SEMANTICS.md) | [Requirements Matrix](docs/REQUIREMENTS.md)
-- [SDK Guide](docs/SDK.md) | [CLI Guide](docs/CLI.md) | [API Guide](docs/API.md) | [MCP Integration](docs/MCP_INTEGRATION.md)
-- [Observability](docs/OBSERVABILITY.md) | [Replay](docs/REPLAY.md) | [Testing](docs/TESTING.md) | [Benchmarks](docs/BENCHMARKS.md)
-- [Verification Audit](docs/VERIFICATION_AUDIT.md) | [Security Audit](docs/SECURITY_AUDIT.md) | [Threat Model](docs/THREAT_MODEL.md) | [Limitations](docs/LIMITATIONS.md)
-- [Release Notes v0.1.0](docs/RELEASE_NOTES_v0.1.0.md) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md) | [Security Policy](SECURITY.md)
+
+**Security**
+- [Threat Model](docs/THREAT_MODEL.md) | [Security Audit](docs/SECURITY_AUDIT.md) | [Security Policy](SECURITY.md)
+
+**Testing & Benchmarks**
+- [Testing](docs/TESTING.md) | [Benchmarks](docs/BENCHMARKS.md) | [Final Verification](docs/FINAL_VERIFICATION.md) | [Verification Audit](docs/VERIFICATION_AUDIT.md)
+
+**Known Limitations**
+- [Limitations](docs/LIMITATIONS.md)
+
+**Contribution**
+- [Contributing](CONTRIBUTING.md) | [Roadmap](docs/ROADMAP.md) | [Progress](docs/PROGRESS.md)
 
 ## License
 

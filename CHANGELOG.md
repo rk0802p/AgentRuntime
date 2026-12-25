@@ -31,4 +31,6 @@ First alpha release of AgentRuntime — a local-first durable execution engine f
 - Single executor process per SQLite database; local loopback API only (`202 Accepted` requires explicit `resume` or `execute_now: true`).
 - Not an OS sandbox; local SQLite payloads are unencrypted at rest.
 - No universal exactly-once external side-effect guarantee (cooperative keys only).
-- `GeminiProvider` is live-unverified offline; MCP is local `stdio` only; Linux CI is configured but not yet executed remotely.
+- `GeminiProvider` is live-unverified offline; MCP is local `stdio` only.
+- Remote GitHub Actions CI passes on `ubuntu-latest / Python 3.11`, `windows-latest / Python 3.11`, and `Studio Frontend (ubuntu-latest / Node 22)` as of commit `13c7e74` (run `51804576244`).
+- No PyPI package or public GitHub release currently exists (the former `v0.1.0` pre-release and tag were removed during private-document cleanup).

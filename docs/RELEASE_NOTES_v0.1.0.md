@@ -1,6 +1,6 @@
 # AgentRuntime v0.1.0 Release Notes
 
-> **Status:** Prepared locally on branch `main` (not yet pushed, tagged, or published to PyPI/GitHub Releases).
+> **Status:** Source repository published on `main` (commit `13c7e74`). No public GitHub release, Git tag, or PyPI package currently exists (the former `v0.1.0` pre-release and tag were removed during private-document cleanup).
 
 ## Overview
 
@@ -20,11 +20,11 @@ It is intended for developers studying or building local, inspectable, policy-co
 
 ## Verification Summary
 
-- **Offline test suite:** `423 passed` (including Hypothesis property-based tests, `os._exit()` crash recovery, security audit, MCP, observability/replay, SDK/CLI/API, and `REF-001`–`REF-015`).
+- **Offline test suite (Stage 13 baseline):** `423 passed` (Stage 14D total: `425 passed` Python + `48 passed` Studio unit tests + `2 passed` Playwright E2E; see [FINAL_VERIFICATION.md](FINAL_VERIFICATION.md)).
 - **Combined stmt+branch coverage:** `80%` (`8,005` statements, `2,008` branches).
 - **Static checks:** `ruff check .`, `ruff format --check .`, `mypy src/agentruntime` (`--strict`).
-- **Benchmarks:** See [docs/BENCHMARKS.md](BENCHMARKS.md) and raw Stage 12 artifacts under `benchmarks/results/`.
-- **Packaging:** Built `agentruntime-0.1.0-py3-none-any.whl` (`212,200` bytes) and `agentruntime-0.1.0.tar.gz` (`443,399` bytes); verified clean isolated installs outside the repository root.
+- **Benchmarks:** See [docs/BENCHMARKS.md](BENCHMARKS.md) and raw artifacts under `benchmarks/results/`.
+- **Packaging:** Stage 13 wheel (`212,200` bytes) and sdist (`443,399` bytes) verified via isolated installs; Stage 14D wheel (`216,434` bytes) and sdist (`616,272` bytes) verified identically.
 
 ## Installation
 
@@ -53,5 +53,5 @@ pip install "agentruntime-0.1.0-py3-none-any.whl[all]"
 - Local loopback REST API only (static bearer tokens, no TLS, `202 Accepted` requires explicit `resume` or `execute_now: true`).
 - `GeminiProvider` is unit-tested offline only (live API unverified).
 - MCP integration supports local `stdio` transport only (no remote Streamable HTTP or OAuth).
-- Linux CI is configured in `.github/workflows/ci.yml` (`ubuntu-latest` + `windows-latest`); remote execution not yet verified.
-- `examples/` reference workflows live in the source checkout and are not bundled inside the wheel.
+- Remote GitHub Actions CI passes on `ubuntu-latest / Python 3.11`, `windows-latest / Python 3.11`, and `Studio Frontend (ubuntu-latest / Node 22)` as of commit `13c7e74` (run `51804576244`).
+- `examples/` reference workflows and `studio/` live in the source checkout and are not bundled inside the wheel.

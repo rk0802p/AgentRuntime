@@ -83,7 +83,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-B25 | Real browser integration tests pass | Playwright (`msedge`) `1 passed (8.0s)` against live FastAPI + built `dist/` + exported OTel `.jsonl` | PASS |
 | STUDIO-B26 | Representative resource measurements recorded | `5/20/100`-node layout medians `0.024/0.117/0.471 ms` (`n=25`); Vite build `671 ms` | PASS |
 | STUDIO-B27 | Desktop and responsive visual checks completed | Inspected `1366x768` & `390x844` screenshots; `CodeId` wrapping resolved (`whitespace-nowrap`) | PASS |
-| STUDIO-B28 | Documentation and learning notes updated | `STUDIO_VISUALIZATION.md`, `STUDIO_EXECUTION_INSPECTION.md`, `STUDIO_TRACING.md`, `PROGRESS.md`, `ROADMAP.md`, `LIMITATIONS.md` (private learning notes kept locally) | PASS |
+| STUDIO-B28 | Documentation and learning notes updated | Consolidated into `docs/STUDIO_GUIDE.md`; `PROGRESS.md`, `ROADMAP.md`, `LIMITATIONS.md` updated (private learning notes kept locally) | PASS |
 | STUDIO-B29 | Final regression and packaging checks pass | Wheel/sdist exclusions verified; `mypy`, `ruff`, `vitest`, `playwright`, `git diff --check` | PASS |
 | STUDIO-B30 | Git checkpoint created with a clean working tree | Verified post-commit via `git status --short` | PASS |
 
@@ -94,7 +94,7 @@ A requirement is marked complete only when both implementation evidence and auto
 |---|---|---|---|
 | STUDIO-C01 | Stage 14B closure completed | Fixed `resume_run` `workflow_version_id`, JSONL `asNsString`/`(?=[\s,}])`, `TraceExplorerPanel` run/session key + mismatch warning | PASS |
 | STUDIO-C02 | Existing backend and frontend regressions pass | Backend `ruff`, `mypy --strict`, `pytest -q -m "not live"`; Studio `typecheck`, `lint`, `46` unit tests | PASS |
-| STUDIO-C03 | Actual mutation contracts documented | `docs/STUDIO_API_MAPPING.md`, `docs/STUDIO_OPERATIONS.md`, `docs/STUDIO_APPROVALS.md`, `docs/STUDIO_REPLAY.md` | PASS |
+| STUDIO-C03 | Actual mutation contracts documented | `docs/STUDIO_API_MAPPING.md` and consolidated `docs/STUDIO_GUIDE.md` | PASS |
 | STUDIO-C04 | Backend-enforced authorization preserved | `test_stage14c_api.py` verifies `401` unauth, `403` reader submit, `403` executor decide | PASS |
 | STUDIO-C05 | Role-aware action presentation is truthful | `GET /api/v1/auth/me` returns server-derived `actor_id`, `role`, `capabilities`; reader buttons disabled | PASS |
 | STUDIO-C06 | Approval Inbox uses persisted records | `GET /api/v1/approvals?status=...` + `ApprovalsPage.tsx` verified live in Playwright | PASS |
@@ -124,7 +124,7 @@ A requirement is marked complete only when both implementation evidence and auto
 | STUDIO-C30 | Real browser scenarios pass | Live Playwright `stage14c-operations.spec.ts` + `studio.spec.ts` (`msedge`) | PASS |
 | STUDIO-C31 | Credentials and sensitive inputs not persisted | Verified `localStorage.length === 0`, `sessionStorage.length === 0`, URL clean in E2E | PASS |
 | STUDIO-C32 | Resource measurements recorded | Initial JS `379.27 kB` (`112.75 kB` gzip); lazy `ApprovalsPage` `3.84 kB` gzip, `ToolsPage` `1.53 kB` gzip | PASS |
-| STUDIO-C33 | Documentation updated | Created `STUDIO_OPERATIONS.md`, `STUDIO_APPROVALS.md`, `STUDIO_REPLAY.md`; updated mapping/roadmap/progress | PASS |
+| STUDIO-C33 | Documentation updated | Consolidated into `docs/STUDIO_GUIDE.md`; updated mapping/roadmap/progress | PASS |
 | STUDIO-C34 | Learning retrospective completed | Stage 14C retrospective recorded privately (excluded from public repo) | PASS |
 | STUDIO-C35 | Final regression and Git checkpoint verified | Verified prior to focused Stage 14C checkpoint commit | PASS |
 

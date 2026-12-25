@@ -26,7 +26,7 @@
 | Studio E2E (Stage 14D build) | Playwright `msedge` (`studio.spec.ts`, `stage14c-operations.spec.ts`) | **`2 passed` in `10.0s`** (live FastAPI + Stage 14D built `dist/`) | `0` |
 | Live demo server (`scripts/run_demo.py`) | Loopback guard, ephemeral tokens, seeded workflows, replay, approve, resume, `202` idempotent submit, reader `403`, re-decide `409` | **All assertions passed** | `0` |
 | Recovery / security / Stage 14C API | `uv run pytest -q tests/integration/test_stage14c_api.py tests/recovery/ tests/security/ -m "not live"` | **`35 passed` in `29.47s`** | `0` |
-| Clean-commit runtime benchmarks | `uv run python benchmarks/runner.py` on `1df7554` (`dirty: False`) | 9 scenarios recorded (`docs/FINAL_BENCHMARKS.md`) | `0` |
+| Clean-commit runtime benchmarks | `uv run python benchmarks/runner.py` on `1df7554` (`dirty: False`) | 9 scenarios recorded (`docs/BENCHMARKS.md`) | `0` |
 
 ## 2. Packaging Hygiene Inspection
 
@@ -47,7 +47,7 @@
 4. **Viewport-resize `fitView` (`WorkflowDagCanvas.tsx`)**: Added a `ResizeObserver`-backed `ResizeFitView` helper that refits the DAG only when container dimensions change by `>16px` — never on status polling updates.
 5. **Dialog focus restoration (`ConfirmDialog.tsx`)**: Saves `document.activeElement` when opening and restores focus upon closing via Escape or buttons. Covered by unit test in `stage14d-polish.test.tsx`.
 6. **Reproducible local demo (`scripts/run_demo.py`)**: Added an offline, loopback-only demo launcher with an isolated SQLite database (`.agentruntime/demo/demo.db`), ephemeral `secrets.token_urlsafe(24)` tokens, `--reset`, and 3 seeded reference demos.
-7. **CI workflow (`.github/workflows/ci.yml`)**: Added a `studio` frontend verification job (Node 22, `npm ci`, format, lint, typecheck, Vitest, production build). Remote CI execution has **not** yet been run (push not authorized).
+7. **CI workflow (`.github/workflows/ci.yml`)**: Added a `studio` frontend verification job (Node 22, `npm ci`, format, lint, typecheck, Vitest, production build). Remote GitHub Actions CI subsequently passed on all 3 jobs (`ubuntu-latest`, `windows-latest`, `Studio Frontend`) as of commit `13c7e74` (run `51804576244`).
 
 ## 4. Accessibility & Responsive Review
 
@@ -81,16 +81,16 @@
 | STUDIO-D20 | Frontend locked dependencies verified | PASS | `npm ci` + `vitest` + `vite build` |
 | STUDIO-D21 | Python wheel & sdist verified | PASS | `uv build` + archive content inspection |
 | STUDIO-D22 | Frontend production build verified | PASS | `vite build` (`816ms`, `112.78 kB` gzip entry) |
-| STUDIO-D23 | CI configuration updated | PASS (local only) | `.github/workflows/ci.yml` (`studio` job added; remote pending) |
-| STUDIO-D24 | Runtime benchmarks recorded | PASS | `docs/FINAL_BENCHMARKS.md` (Stage 12 provenance cited honestly) |
-| STUDIO-D25 | Frontend benchmarks recorded | PASS | `docs/FINAL_BENCHMARKS.md` (bundle sizes + build timing) |
+| STUDIO-D23 | CI configuration updated | PASS | `.github/workflows/ci.yml` (`ubuntu-latest`, `windows-latest`, `Studio Frontend`) passed on `13c7e74` (run `51804576244`) |
+| STUDIO-D24 | Runtime benchmarks recorded | PASS | `docs/BENCHMARKS.md` (clean-commit `1df7554` + historical Stage 12 baseline) |
+| STUDIO-D25 | Frontend benchmarks recorded | PASS | `docs/BENCHMARKS.md` (bundle sizes + build timing) |
 | STUDIO-D26 | Reliability stress tests pass | PASS | Existing Stage 12 suite included in 425 passing tests |
 | STUDIO-D27 | Portfolio screenshots captured | PASS | 8 curated PNGs in `docs/assets/screenshots/` |
 | STUDIO-D28 | README links & claims verified | PASS | Updated `README.md` with relative screenshot links |
 | STUDIO-D29 | Security & limitations docs updated | PASS | `docs/STUDIO_SECURITY.md`, `docs/LIMITATIONS.md` |
-| STUDIO-D30 | Final learning retrospective completed | PASS | `docs/INTERVIEW_GUIDE.md` (personal learning notes kept locally) |
-| STUDIO-D31 | Interview guide completed | PASS | `docs/INTERVIEW_GUIDE.md` |
-| STUDIO-D32 | Resume material prepared | PASS | `docs/PORTFOLIO_GUIDE.md` |
+| STUDIO-D30 | Final learning retrospective completed | PASS (private) | Kept locally outside public repository |
+| STUDIO-D31 | Interview guide completed | PASS (private) | Kept locally outside public repository |
+| STUDIO-D32 | Resume material prepared | PASS (private) | Kept locally outside public repository |
 | STUDIO-D33 | Complete regression suite passes | PASS | 425 Python + 48 Studio unit tests |
 | STUDIO-D34 | Repository hygiene verified | PASS | `git diff --check` + clean status at checkpoint |
 | STUDIO-D35 | Final local Git checkpoint created | PASS | Local commit on `main` (not pushed) |
@@ -99,5 +99,5 @@
 
 - **Functionally complete within defined scope:** Yes.
 - **Ready for local demonstration:** Yes (`scripts/run_demo.py` + `cd studio && npm run dev`).
-- **Ready for portfolio presentation:** Yes (curated screenshots, `PORTFOLIO_GUIDE.md`, `INTERVIEW_GUIDE.md`).
-- **Ready for public repository push / PyPI release:** Requires explicit user authorization, remote GitHub Actions execution (Linux + Windows + Studio), and decision on whether to bump version or tag `v0.1.0`.
+- **Ready for public presentation:** Yes (curated screenshots, README index, verified remote CI on `main`).
+- **Release / PyPI status:** No public GitHub release, tag, or PyPI package currently exists (former `v0.1.0` pre-release and tag were removed during private-document cleanup). Creating a replacement release requires explicit user authorization.

@@ -1,74 +1,70 @@
 # Known Limitations
 
-This document records deliberate boundaries and known limitations honestly.
+This document records the deliberate boundaries and verified limitations of **AgentRuntime** (`v0.1.0` Alpha) and **AgentRuntime Studio**, organized by subsystem.
 
-## Current Stage (Stage 7)
+---
 
-- Implemented: Provider-independent `ModelProvider` abstraction, explicit `ProviderRegistry`, deterministic offline `MockModelProvider`, optional `GeminiProvider` (**live-unverified** offline), durable `v005_agents` schema (`workflow_budgets`, `agent_sessions`, `agent_messages`, `model_calls`, `agent_tool_requests`, `budget_reservations`, rebuilt `operation_ledger`), `AgentRepository`, `AgentLoopRunner` reusing Stage 6 policy/approval/ledger pipeline, unknown usage preservation (`has_unknown_usage=1`), repeated tool-call detection, structured output validation, and agent crash recovery reusing committed decisions.
-- Stage 7 limitations:
-  - **Live providers unverified:** `GeminiProvider` is implemented and unit-tested against synthetic payloads only; live API verification requires operator-supplied `GEMINI_API_KEY`. OpenRouter adapter is deferred.
-  - **Sequential multi-tool calls:** Multiple tool calls in a single model response execute sequentially in `request_order`; if call `i` pauses for human approval, calls `i+1...` remain durably `pending` until approval resolves.
-  - **Hard call/iteration budgets vs. exact monetary spend:** Primary enforceable limits are call, iteration, repeated-tool, invalid-response, context-size, and response-size limits. Unknown provider usage is tracked explicitly (`has_unknown_usage=1`) rather than assumed to be `0`, so exact monetary spending guarantees cannot be claimed.
-  - **Basic JSON-Schema subset:** Structured output validation checks canonical JSON, `required`, and top-level primitive/container `type` keywords without dynamic code execution.
-  - **No MCP integration, replay engine, API, or CLI yet.**
-- Prior security & durability limitations (still apply):
-  - **Not an OS sandbox:** Policies control runtime dispatch only; trusted registered Python handlers run with the host OS user's privileges.
-  - **Local SQLite is not an encrypted secrets vault:** Redaction protects diagnostic logs, summaries, and error messages, not raw database payloads on disk.
-  - **Filesystem TOCTOU:** `Path.resolve()` checks symlinks/junctions at validation time but cannot eliminate concurrent external-process TOCTOU races.
-  - **Post-allocation size checks:** Argument and result size limits validate already-constructed Python objects and cannot prevent prior caller- or handler-side memory allocation.
-  - **Local operator trust model:** Approval methods require additional authentication/authorization controls before exposure over a network API.
-  - **Handler compatibility caveat:** Matching declared handler versions, side-effect categories, and Pydantic schema hashes prevents accidental mismatches across restarts, but does not cryptographically prove arbitrary Python function bodies are unchanged.
-  - **Finite test matrix:** Recovery correctness is demonstrated for the verified C01–C14 and Stage 7 agent crash scenarios and does not claim universal 100% recovery across arbitrary external systems.
-  - Append-only event behavior is not tamper-proof against direct filesystem modification of the SQLite file.
-  - OS file locks are reliable on local filesystems only; network filesystems (NFS, SMB) and symlink/hardlink path aliases may not guarantee exclusive cross-host locking.
-  - One active workflow execution per `ExecutionEngine` instance (`ENGINE_BUSY`).
-  - Cancelling an awaiting coroutine around `asyncio.to_thread` does not forcibly terminate a running synchronous handler thread.
-  - YAML workflow loading is deferred to Stage 10.
+## Runtime Architecture and Scalability
 
-## Architectural & v1 Limitations
+- **Single executor process per SQLite database:** Multi-worker distributed scheduling across machines or competing local processes against one SQLite file is unsupported (`DatabaseOwnerLock`). Read-only CLI/SDK inspection uses `SQLiteDatabase(..., read_only=True)` without acquiring the owner lock.
+- **Single active execution per writable owner:** `ExecutionEngine` allows one active workflow run at a time (`ENGINE_BUSY`).
+- **Alpha public API stability:** As `v0.1.0` Alpha, public SDK, CLI, and REST API contracts may evolve before `1.0.0`.
+- **Hardware ceiling:** Designed for local, CPU-only machines (~8 GB RAM, ~0.8–1.3 GB free during normal desktop use). High-concurrency cluster workloads and large binary payloads inside event rows are out of scope.
 
-1. **Single executor process per database:** Multi-worker distributed scheduling across machines or competing local processes against one SQLite file is unsupported in v1.
-2. **No OS-level sandbox:** Tool policies control runtime dispatch only; registered Python handlers and local MCP servers run with the host user's privileges.
-3. **No universal exactly-once external side effects:** Local SQLite transactions cannot span third-party HTTP APIs or arbitrary external systems. Unreconcilable interrupted writes pause in `UNKNOWN_OUTCOME`.
-4. **DAG workflows only:** Arbitrary cyclic workflow graphs are excluded from v1 (bounded internal loops are allowed inside agent steps).
-5. **Offline-first defaults:** Live model providers (Gemini, OpenRouter) are optional extras and require user-supplied API keys; they are never run in mandatory offline tests.
-6. **Hardware ceiling:** Designed for CPU-only machines with ~8 GB RAM (~0.8–1.3 GB free during normal usage). High-concurrency stress tests and large binary payloads in event rows are intentionally avoided.
-7. **SQLite durability nuances:** Default configuration targets `journal_mode=WAL` and `synchronous=FULL` for durability over raw throughput; OS/hardware write-cache behavior still applies on power loss.
+## Execution and Scheduling
 
-## Stage 8 — MCP Integration Limitations
+- **DAG workflows only:** Arbitrary cyclic workflow graphs are excluded from v1 (bounded internal loops are permitted inside agent steps).
+- **JSON-only workflow definitions:** YAML workflow loading is intentionally rejected (`UNSUPPORTED_WORKFLOW_FORMAT`) in v1 to avoid parser ambiguity and object-construction risks.
+- **Sequential multi-tool calls in agent steps:** Multiple tool calls returned in a single model response execute sequentially in `request_order`; if call `i` pauses for human approval, calls `i+1...` remain durably `pending` until approval resolves.
+- **Non-preemptive synchronous handlers:** Cancelling an awaiting coroutine around `asyncio.to_thread` does not forcibly terminate an already-running synchronous Python handler thread.
+- **Hard call/iteration budgets vs. exact monetary spend:** Enforceable limits are call, iteration, repeated-tool, invalid-response, context-size, and response-size caps. Unknown provider token usage is tracked explicitly (`has_unknown_usage=1`) rather than assumed to be `0`, so exact monetary spending guarantees cannot be claimed.
 
-- MCP environment variable filtering reduces accidental credential leakage to local `stdio` server subprocesses but is not a complete OS security sandbox.
-- MCP tool metadata fingerprints detect declared server configuration, schema, and description changes but cannot cryptographically prove an external server executable's implementation has remained unchanged.
-- Stage 8 supports local `stdio` transport only; remote Streamable HTTP, OAuth, enterprise auth, binary image/audio content, and automatic linked resource retrieval are deferred.
-- `psutil` (`psutil>=7.2.2`) is included in the `dev` dependency group for parent+child process-tree RSS measurement; core runtime execution does not require `psutil`.
+## Persistence and Durability
 
-## Stage 9 — Observability & Replay Limitations
+- **Unencrypted SQLite at rest:** Secret redaction protects diagnostic logs, traces, summaries, and error responses — not raw database payloads on disk.
+- **Local filesystem locking only:** OS file locks (`DatabaseOwnerLock`) are reliable on local filesystems only. Network filesystems (NFS, SMB) and symlink/hardlink path aliases may not guarantee exclusive cross-host locking.
+- **Append-only event store is not tamper-proof:** Event sequence checks and checkpoint checksums detect accidental corruption, not direct modification by an attacker with write access to the SQLite file.
+- **SQLite hardware durability:** Default settings use `journal_mode=WAL` and `synchronous=FULL` for durability over raw throughput; OS/hardware write-cache behavior still applies on sudden power loss.
 
-- Buffered in-memory OpenTelemetry spans that have not been flushed before an abrupt `os._exit()` / `SIGKILL` crash are not exported; durable SQLite execution records remain authoritative and available for replay.
-- `ReplayEngine` detects sequence gaps, invalid transitions, and corrupted checkpoint checksums, but checksums in a local SQLite file are not tamper-proof against an attacker with direct write access to the host filesystem.
-- Legacy runs or runs recorded under `metadata_only` policy cannot guarantee `full_structured` payload reconstruction and honestly report `INCOMPLETE` or warnings when retained outputs are absent.
+## Reliability and External Side Effects
 
-## Stage 10 — Developer Interfaces (SDK, CLI, Local REST API) Limitations
+- **No universal exactly-once external side effects:** Local SQLite transactions cannot span third-party HTTP APIs or arbitrary external systems. Cooperative idempotency keys deduplicate retried writes on cooperative targets; unreconcilable interrupted non-idempotent writes pause in `UNKNOWN_OUTCOME` / `WAITING_RECONCILIATION`.
+- **Finite crash-recovery test matrix:** Recovery correctness is demonstrated for the verified subprocess `os._exit()` crash scenarios (including C01–C14 and Stage 7 agent crash tests), not claimed as a universal guarantee across arbitrary external systems.
+- **Handler compatibility caveat:** Matching declared handler versions, side-effect categories, and Pydantic schema hashes prevents accidental mismatches across restarts, but does not cryptographically prove arbitrary Python function bodies are unchanged.
 
-- **Local loopback API scope only:** The FastAPI REST API binds to `127.0.0.1` by default, disables CORS unless explicitly configured, and uses static server-side bearer tokens (`reader`, `executor`, `operator`). It is **not** intended for direct public internet exposure without TLS, external identity management, rate limiting, and a dedicated deployment threat model.
+## Security and Trust Boundaries
+
+- **Not an OS-level sandbox:** Tool policies control runtime dispatch only; trusted registered Python handlers and local MCP server subprocesses execute with the host OS user's privileges.
+- **Filesystem TOCTOU:** `Path.resolve()` checks symlinks and junctions at validation time but cannot eliminate concurrent external-process TOCTOU races.
+- **Post-allocation size checks:** Argument and result size limits validate already-constructed Python objects and cannot prevent prior caller- or handler-side memory allocation.
+- **MCP environment filtering is defense-in-depth:** Filtering environment variables for local `stdio` MCP subprocesses reduces accidental credential leakage but is not an OS security boundary.
+
+## AI Providers and MCP
+
+- **Live model providers unverified offline:** `GeminiProvider` is implemented and unit-tested against synthetic payloads only; live API verification requires an operator-supplied `GEMINI_API_KEY`. OpenRouter integration is not implemented.
+- **Bounded offline JSON Schema validation:** `src/agentruntime/core/schema_validation.py` validates against **JSON Schema Draft 2020-12** (default) and **Draft-07** using `jsonschema`, with strict offline bounds (64 KiB schema, depth 16, 1,000 nodes, `$ref` depth 8, 256 KiB value). Remote `$ref`s and external `$id` URIs are forbidden (local `#/` pointers only), and `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`, `$recursiveAnchor`, and `$vocabulary` are explicitly rejected.
+- **Local `stdio` MCP transport only:** Remote Streamable HTTP, OAuth, enterprise auth, binary image/audio content, and automatic linked resource retrieval are not supported.
+- **MCP metadata fingerprinting:** Fingerprints detect changes to declared server configuration, tool schemas, and descriptions, but cannot cryptographically prove an external executable's implementation has remained unchanged.
+
+## Observability and Replay
+
+- **In-memory spans lost on abrupt kill:** Buffered OpenTelemetry spans that have not been flushed before an `os._exit()` or `SIGKILL` crash are not exported; durable SQLite execution records remain authoritative and available for replay.
+- **Metadata-only / legacy replay completeness:** Legacy runs or runs recorded under `metadata_only` policy cannot guarantee `full_structured` payload reconstruction and report `INCOMPLETE` or warnings when retained outputs are absent.
+- **Replay checksums are integrity checks, not tamper resistance:** Local SQLite checksums detect accidental corruption but cannot defend against direct host filesystem tampering.
+
+## API and Studio Limitations
+
+- **Local loopback REST API only:** FastAPI binds to `127.0.0.1` by default, disables CORS unless explicitly configured, and uses static server-side bearer tokens with RBAC (`reader`, `executor`, `operator`). It is **not** intended for public internet exposure without TLS, external identity management, rate limiting, and a dedicated deployment threat model.
 - **Explicit execution trigger for `202 Accepted`:** Durable async submissions persist a `PENDING` run without launching an unbounded in-memory background worker queue; callers must invoke `POST /api/v1/runs/{run_id}/resume` or pass `execute_now: true`.
-- **Single active execution per writable owner:** `ExecutionEngine` allows one active workflow run at a time (`ENGINE_BUSY`) behind `DatabaseOwnerLock`. Read-only CLI/SDK inspection uses `SQLiteDatabase(..., read_only=True)` without acquiring the lock.
-- **JSON-only workflow definitions:** YAML loading is intentionally rejected (`UNSUPPORTED_WORKFLOW_FORMAT`) in v1 to avoid parser ambiguity and object-construction risks.
-
-## Stage 13 — Release & Packaging Limitations (`v0.1.0`)
-
-- **Alpha public API stability:** `v0.1.0` signals substantial offline-verified functionality while acknowledging that public SDK/API contracts may still evolve before `1.0.0`.
-- **Examples live in source checkout only:** The wheel packages `src/agentruntime/` (including migrations and `py.typed`), not `examples/`.
-- **Remote Linux CI unverified:** `.github/workflows/ci.yml` defines both `ubuntu-latest` and `windows-latest` jobs, but remote execution has not yet been authorized/run.
-- **Unpublished local release artifacts:** Wheel and source distribution are built and verified locally; PyPI publication, GitHub release, and Git tags require explicit user authorization.
-
-## Stages 14A–14D — AgentRuntime Studio Limitations
-
-- **Source-checkout frontend:** Studio lives under `studio/` and is not bundled inside the Python `agentruntime` wheel (`pip install agentruntime`).
 - **No global total count on workflow/run lists:** `GET /api/v1/workflows` and `GET /api/v1/runs` return plain arrays; Overview displays authoritative counts from `GET /api/v1/metrics`, while list pagination tracks `offset`/`limit`.
-- **Client-side workflow filtering:** Workflow search filters only the currently loaded page.
+- **Client-side workflow filtering:** Studio's workflow search filters only the currently loaded page.
 - **No HTTP database integrity endpoint:** `PRAGMA integrity_check` remains CLI-only (`agentruntime db check`).
 - **Out-of-band OpenTelemetry spans:** `GET /api/v1/runs/{run_id}/trace` returns persisted `run_trace_segments` correlation rows only; detailed span waterfalls require loading a redacted `.jsonl` export generated by `LocalJsonSpanExporter` in browser memory (unassociated traces are excluded by default).
-- **Memory-only authentication:** Refreshing the browser clears the bearer token intentionally to avoid persistent browser storage.
-- **Mobile & accessibility caveats:** Desktop (`>=1024px`) is the primary engineering workbench viewport; manual screen-reader (NVDA/VoiceOver) and automated `axe-core` audits have not yet been run.
-- **Remote CI pending:** `.github/workflows/ci.yml` includes `ubuntu-latest`, `windows-latest`, and `studio` jobs, but remote execution has not yet been authorized/run.
+- **Memory-only browser authentication:** Refreshing the browser clears the bearer token intentionally to avoid persistent browser storage (`localStorage` / `sessionStorage`).
+- **Accessibility & mobile viewport:** Desktop (`>=1024px`) is the primary engineering workbench viewport. Automated `axe-core` scans and manual screen-reader (NVDA/VoiceOver) audits have not yet been completed.
+
+## Distribution and Platform Support
+
+- **Source-checkout-only assets:** Both `examples/` reference workflows and the `studio/` frontend live in the source checkout and are not bundled inside the Python `agentruntime` wheel (`pip install agentruntime`).
+- **PyPI publication & GitHub release status:** No PyPI package or public GitHub release currently exists (the former `v0.1.0` pre-release and tag were removed during private-document cleanup).
+- **Remote CI verification:** GitHub Actions CI (`.github/workflows/ci.yml`) is verified passing on `ubuntu-latest / Python 3.11`, `windows-latest / Python 3.11`, and `Studio Frontend (ubuntu-latest / Node 22)` as of commit `13c7e74` (run `51804576244`). Any future commits remain unverified until their own CI runs complete.
