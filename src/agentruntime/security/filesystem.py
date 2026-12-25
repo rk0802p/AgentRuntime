@@ -90,7 +90,9 @@ class FilesystemGuard:
                 details={"path": raw},
             )
 
-        candidate = Path(target).expanduser()
+        # Treat backslashes as separators on all platforms so Windows-style
+        # traversal sequences (e.g. "..\secret") are rejected on POSIX too.
+        candidate = Path(raw.replace("\\", "/")).expanduser()
         if not candidate.is_absolute():
             # Normalize relative paths strictly against the first allowed root.
             candidate = self.allowed_roots[0] / candidate
