@@ -2,7 +2,7 @@
 
 **AgentRuntime is a local-first Python execution engine for durable AI agent workflows, providing transactional checkpoints, crash recovery, policy-controlled tool execution, MCP integration, persistent approvals, bounded execution and side-effect-free historical replay.**
 
-> **Release status:** `v0.1.0` (Alpha) — Stages 0–13 and optional **AgentRuntime Studio** Stages 14A–14D complete locally on `main`. Runs offline on modest CPU-only hardware (Windows 11 and Linux, Python `>=3.11`) without Docker, GPUs, Redis, PostgreSQL, or cloud accounts. *Not a production replacement for Temporal, LangGraph, or enterprise orchestration platforms.*
+> **Release status:** `v0.1.0` (Alpha) — Stages 0–13, **AgentRuntime Studio** Stages 14A–14D, and 23 continuous-improvement cycles (`IMP-001`–`IMP-038`). Runs offline on modest CPU-only hardware (Windows 11 and Linux, Python `>=3.11`) without Docker, GPUs, Redis, PostgreSQL, or cloud accounts. *Not a production replacement for Temporal, LangGraph, or enterprise orchestration platforms.*
 
 ## AgentRuntime Studio
 
@@ -36,13 +36,13 @@ AgentRuntime implements these runtime-level guarantees independently of any spec
 
 ## Core Capabilities
 
-- **Validated DAG orchestration** — Strict Pydantic v2 contracts, Kahn's cycle/dependency validator, bounded `asyncio` concurrency (default: `4`), and isolated per-run contexts.
-- **Durable SQLite execution** — `aiosqlite` (`WAL`, `synchronous=FULL`, `foreign_keys=ON`), transactional migrations (`v001`–`v007`), single-executor `DatabaseOwnerLock`, monotonic event store, and checksum-verified checkpoints.
-- **Crash recovery & reliability** — Subprocess crash recovery reusing committed steps/decisions, error taxonomy, exponential backoff + jitter + `Retry-After`, deadlines, cooperative cancellation, run-submission idempotency, and operation ledger reconciliation.
-- **Security & human approvals** — Default-deny versioned `SecurityPolicy`, `PolicyEvaluator`, `FilesystemGuard`, centralized secret redaction, and persistent approvals bound to exact argument/policy fingerprints.
-- **Bounded agents & MCP** — Provider-independent `ModelProvider` contract, offline `MockModelProvider`, optional `GeminiProvider` (live-unverified), durable `AgentLoopRunner` with hard call/iteration budgets, and optional local `stdio` MCP client/server (`[mcp]`).
-- **Observability & replay** — Optional isolated OpenTelemetry tracing (`[otel]`), local JSON export, SQLite-reconciled metrics, redacted structured logs, and strictly read-only side-effect-free `ReplayEngine`.
-- **Developer interfaces** — Shared `ApplicationService` backing the Python `Runtime` SDK, Typer/Rich CLI (`[cli]`), loopback FastAPI REST API (`[api]`) with bearer-token RBAC, and constrained management MCP server.
+- **Validated DAG orchestration, branching & composition** — Strict Pydantic v2 contracts, Kahn's cycle/dependency validator, typed conditional edges (`BranchCondition`, no `eval()`), `JoinPolicy.ALL_SETTLED`, static bounded-loop unrolling & namespaced subworkflow composition, bounded concurrent logical runs (`max_active_runs`), deadlock-free hierarchical concurrency permits (`run_admission -> step_slot -> tool_slot`), and isolated per-run contexts.
+- **Durable SQLite execution** — `aiosqlite` (`WAL`, `synchronous=FULL`, `foreign_keys=ON`), transactional migrations (`v001`–`v007`), single-executor `DatabaseOwnerLock`, online `backup_to`/`restore_from`, FK-safe `prune_terminal_runs`, monotonic event store, and checksum-verified checkpoints.
+- **Crash recovery & reliability** — Multi-run subprocess crash recovery reusing committed steps/decisions, error taxonomy, exponential backoff + jitter + `Retry-After`, deadlines, cooperative cancellation, opt-in subprocess handler isolation, run-submission idempotency, and operation ledger reconciliation.
+- **Security & human approvals** — Default-deny versioned `SecurityPolicy`, `PolicyEvaluator` (recursive fail-closed `allowed_roots`), `FilesystemGuard` (Windows/POSIX hazards), hardened secret redaction, token expiry/disable/duplicate checks, and persistent approvals bound to exact argument/policy fingerprints.
+- **Bounded agents & MCP** — Provider-independent `ModelProvider` contract, offline `MockModelProvider`, optional `GeminiProvider` (live-unverified), durable `AgentLoopRunner` with opt-in `parallel_safe` tool batches and hard call/iteration budgets, and optional local `stdio` + `streamable_http` MCP integration (`[mcp]`).
+- **Observability & replay** — Optional isolated OpenTelemetry tracing (`[otel]`), rotating/optional-`fsync` local JSON export, separate-file durable `SQLiteSpanStore` with paginated `GET /api/v1/runs/{run_id}/spans`, SQLite-reconciled metrics, redacted structured logs, and strictly read-only side-effect-free `ReplayEngine`.
+- **Developer interfaces** — Shared `ApplicationService` backing the Python `Runtime` SDK (optional safe bounded `[yaml]` loader), Typer/Rich CLI (`[cli]`, including `db backup/restore/prune` and `studio`), loopback FastAPI REST API (`[api]`) with bearer-token RBAC, optional pure-Python `agentruntime-studio` wheel, and constrained management MCP server.
 
 ## Architecture
 
@@ -157,7 +157,7 @@ async def main() -> None:
         )
 
         done = await rt.resume(paused.id)
-        print(done.status, done.outputs)  # RunStatus.SUCCEEDED
+        print(done.status, done.step_outputs)  # RunStatus.SUCCEEDED
 
         replay = await rt.replay(done.id)
         print(replay.verification_status.value)  # verified
@@ -215,10 +215,10 @@ Additional focused demos: `examples/deterministic_data_pipeline.py` (crash/resum
 
 ### Test Suite & Coverage
 
-- **Offline backend test suite:** `425 passed` (unit, Hypothesis property-based, integration, `os._exit()` crash recovery, security audit, MCP, observability/replay, SDK/CLI/API, Stage 14C API, and `REF-001`–`REF-015` reference workflows)
-- **Studio unit/component tests:** `48 passed` across `8` test files (`Vitest` + React Testing Library)
-- **Studio cross-stack E2E tests:** `2 passed` (`Playwright` / `msedge` against live FastAPI + built `dist/`)
-- **Studio production build:** `816ms` (`379.69 kB` / `112.78 kB` gzip initial entry JS)
+- **Offline backend test suite:** `542 passed` (unit, Hypothesis property-based, integration, `os._exit()` multi-run/branch/loop crash recovery, security audit, MCP `stdio` + `streamable_http`, SQLite span store, YAML loader, observability/replay, SDK/CLI/API, Stage 14C API, and `REF-001`–`REF-015` reference workflows)
+- **Studio unit/component tests:** `50 passed` across `8` test files (`Vitest` + React Testing Library)
+- **Studio cross-stack E2E + automated a11y tests:** `3 passed` in same-origin serving mode, `3 passed` in Vite preview proxy mode, and `1 passed` JSONL trace waterfall verification (`Playwright` / `msedge` + `@axe-core/playwright` WCAG 2 AA, zero critical/serious violations)
+- **Studio production build:** `741ms` (`382.23 kB` / `113.43 kB` gzip initial entry JS)
 - **Combined statement + branch coverage:** `80%` (`8,005` statements, `2,008` branches; `state_machine.py` `100%`, `workflow.py` `98%`, `context.py` `96%`, `api/auth.py` `96%`, `redaction.py` `95%`, `recovery.py` `92%`, `policies.py` `92%`)
 - **Coverage gaps:** `cli/main.py` and `cli/formatting.py` report `0%` in-process (tested via subprocesses); `providers/gemini.py` is `47%` offline (live API opt-in).
 

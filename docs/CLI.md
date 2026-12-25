@@ -15,9 +15,12 @@ pip install "agentruntime[cli]"
 ### Setup & Diagnostics
 - `agentruntime --version`
 - `agentruntime --help`
-- `agentruntime init --db PATH`
+- `agentruntime init --db PATH [--json]`
 - `agentruntime doctor --db PATH [--json]`
 - `agentruntime db check --db PATH [--json]`
+- `agentruntime db backup DESTINATION --db PATH [--json]`
+- `agentruntime db restore BACKUP_FILE --db PATH [--force] [--json]`
+- `agentruntime db prune --db PATH [--older-than-days 30] [--apply] [--json]`
 
 ### Workflows
 - `agentruntime workflow validate WORKFLOW.json [--json]`
@@ -46,8 +49,11 @@ Non-interactive `--json` approval/rejection requires explicit `--yes` confirmati
 - `agentruntime metrics show --db PATH [--json]`
 - `agentruntime replay RUN_ID --db PATH [--mode metadata_only|full_structured] [--json]`
 
-### Local REST API
+### Local REST API & Studio
 - `agentruntime serve --db PATH [--host 127.0.0.1] [--port 8000]`
+- `agentruntime studio --db PATH [--host 127.0.0.1] [--port 8000] [--dist-dir PATH]`
+
+`agentruntime studio` serves the REST API and prebuilt Studio SPA from one loopback origin, auto-discovering the optional `agentruntime-studio` wheel when installed or falling back to `studio/dist` (or `--dist-dir`).
 
 Requires at least one configured token env var (minimum 16 characters):
 - `AGENTRUNTIME_OPERATOR_TOKEN`

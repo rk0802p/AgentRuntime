@@ -77,6 +77,11 @@ packages = ["src/agentruntime"]
 
 [tool.hatch.build.targets.sdist]
 exclude = [
+    ".hypothesis/**",
+    ".pytest_cache/**",
+    ".mypy_cache/**",
+    ".ruff_cache/**",
+    ".coverage*",
     "benchmarks/results/**",
     "studio/node_modules/**",
     "studio/dist/**",

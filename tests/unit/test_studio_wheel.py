@@ -61,3 +61,24 @@ def test_build_studio_wheel_refuses_forbidden_files_and_missing_index(tmp_path: 
         mod.build_studio_wheel(  # type: ignore[attr-defined]
             dist_dir=bad_dist, out_dir=tmp_path / "out2"
         )
+
+
+def test_sdist_excludes_local_test_and_hypothesis_caches() -> None:
+    import tomllib
+
+    repo_root = Path(__file__).resolve().parents[2]
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    excludes = set(pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"])
+    for required in (
+        ".hypothesis/**",
+        ".pytest_cache/**",
+        ".mypy_cache/**",
+        ".ruff_cache/**",
+        ".coverage*",
+    ):
+        assert required in excludes, f"Missing sdist exclude: {required}"
+
+    gitignore_lines = {
+        line.strip() for line in (repo_root / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert ".hypothesis/" in gitignore_lines
