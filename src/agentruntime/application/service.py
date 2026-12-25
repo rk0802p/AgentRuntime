@@ -946,6 +946,10 @@ class ApplicationService:
         """Run SQLite structural and foreign-key integrity checks."""
         return await self.persistence.db.verify_integrity()
 
+    async def backup_database(self, destination: str | Path) -> Path:
+        """Create a consistent online snapshot of the SQLite database."""
+        return await self.persistence.db.backup_to(destination)
+
     def get_runtime_status(self) -> RuntimeStatusInfo:
         """Return diagnostic status of this application service."""
         return RuntimeStatusInfo(

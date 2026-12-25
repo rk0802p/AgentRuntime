@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
@@ -64,13 +64,26 @@ class MCPServerConfig(FrozenContract):
             )
         return value
 
-    @field_validator("command")
+    @field_validator("command", mode="before")
     @classmethod
-    def _check_command(cls, value: str) -> str:
+    def _check_command(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
         if "\x00" in value or "\n" in value or "\r" in value:
             raise ValueError("MCP server command must not contain control characters.")
         if value.strip() != value:
             raise ValueError("MCP server command must not have leading/trailing whitespace.")
+        return value
+
+    @field_validator("cwd", mode="before")
+    @classmethod
+    def _check_cwd(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        if "\x00" in value or "\n" in value or "\r" in value:
+            raise ValueError("MCP server cwd must not contain control characters.")
+        if value.strip() != value:
+            raise ValueError("MCP server cwd must not have leading/trailing whitespace.")
         return value
 
     @field_validator("args")

@@ -231,6 +231,35 @@ def _build_app() -> Any:
         if not payload["ok"]:
             raise typer.Exit(code=int(ExitCode.RUNTIME_UNAVAILABLE))
 
+    @db_app.command("backup")
+    def db_backup_cmd(
+        destination: Annotated[Path, typer.Argument(help="Destination SQLite backup file path.")],
+        db: Annotated[Path, typer.Option("--db", help="Source SQLite database path.")] = (
+            DEFAULT_DATABASE_PATH
+        ),
+        json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+    ) -> None:
+        """Create a consistent, integrity-checked online SQLite backup."""
+
+        async def _op() -> dict[str, Any]:
+            async with ApplicationService(RuntimeConfiguration(database=db, read_only=True)) as svc:
+                backup_path = await svc.backup_database(destination)
+                return {
+                    "source": str(svc.db_path),
+                    "destination": str(backup_path),
+                    "integrity_ok": True,
+                }
+
+        try:
+            payload = _run_async(_op())
+        except Exception as exc:
+            _exit_for_exception(exc, as_json=json_output)
+            return
+        if json_output:
+            emit_json(payload)
+        else:
+            typer.echo(f"Backed up {payload['source']} -> {payload['destination']} (ok=True)")
+
     # ------------------------------------------------------------------
     # Workflows
     # ------------------------------------------------------------------

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 import aiosqlite
 
@@ -189,6 +191,58 @@ class SQLiteDatabase:
             integrity_messages=messages,
             foreign_key_violations=fk_violations,
         )
+
+    async def backup_to(self, destination: str | Path) -> Path:
+        """Create a consistent atomic snapshot using SQLite's online backup API.
+
+        Writes to a temporary sibling file and atomically replaces ``destination``
+        only after the backup and ``PRAGMA integrity_check`` succeed.
+        """
+        dest_path = resolve_database_path(destination)
+        if dest_path == self.db_path:
+            raise PersistenceError(
+                "Backup destination must be different from the source database path.",
+                code="BACKUP_SAME_PATH",
+                details={"database": str(self.db_path)},
+            )
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.with_name(f".{dest_path.name}.tmp-{uuid4().hex[:12]}")
+        source = self.connection
+        target: aiosqlite.Connection | None = None
+        try:
+            async with self._tx_lock:
+                target = await aiosqlite.connect(str(tmp_path), isolation_level=None)
+                await source.backup(target)
+                cur = await target.execute("PRAGMA integrity_check")
+                rows = await cur.fetchall()
+                await cur.close()
+                messages = tuple(str(row[0]) for row in rows)
+                if messages != ("ok",):
+                    raise PersistenceError(
+                        f"Backup failed integrity verification: {messages}",
+                        code="BACKUP_INTEGRITY_FAILED",
+                    )
+                await target.close()
+                target = None
+            os.replace(tmp_path, dest_path)
+            return dest_path
+        except PersistenceError:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise PersistenceError(
+                f"Failed to back up database to '{dest_path}': {exc}",
+                code="BACKUP_FAILED",
+                details={"destination": str(dest_path)},
+            ) from exc
+        finally:
+            if target is not None:
+                with suppress(Exception):
+                    await target.close()
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
