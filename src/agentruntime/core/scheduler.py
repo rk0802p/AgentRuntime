@@ -73,6 +73,7 @@ class DAGScheduler:
         agent_fault_hook: Callable[[str], None] | None = None,
         observability: Any | None = None,
         global_semaphore: asyncio.Semaphore | None = None,
+        global_tool_semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
@@ -80,6 +81,7 @@ class DAGScheduler:
         self._tools = tool_registry
         self._max_concurrency = max_concurrency
         self._global_semaphore = global_semaphore
+        self._global_tool_semaphore = global_tool_semaphore
         self._persistence = persistence
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._rng: RandomSource = rng if rng is not None else DefaultRandomSource()
@@ -221,11 +223,33 @@ class DAGScheduler:
                 max_result_bytes=max_result_bytes,
             )
         async with self._global_semaphore:
+            # Re-check cancellation and recompute remaining deadline after queueing
+            # for a global execution slot so expired/cancelled steps are never dispatched.
+            if await self._check_cancellation(ctx):
+                raise asyncio.CancelledError("Cancellation requested while waiting for slot.")
+            recomputed_timeout = self._compute_effective_timeout(
+                step,
+                ctx,
+                now=self._clock.now(),
+            )
+            if recomputed_timeout is not None and recomputed_timeout <= 0.0:
+                op_deadline = ctx.step_operation_deadlines.get(step.id)
+                now = self._clock.now()
+                code = (
+                    "OPERATION_DEADLINE_EXCEEDED"
+                    if (op_deadline is not None and now >= op_deadline)
+                    else "WORKFLOW_DEADLINE_EXCEEDED"
+                )
+                raise HandlerExecutionError(
+                    "Deadline exceeded while waiting for execution slot.",
+                    code=code,
+                    details={"step_id": step.id, "pre_dispatch": True},
+                )
             return await self._run_step(
                 step,
                 ctx,
                 attempt,
-                effective_timeout=effective_timeout,
+                effective_timeout=recomputed_timeout,
                 max_result_bytes=max_result_bytes,
             )
 
@@ -254,6 +278,7 @@ class DAGScheduler:
                 extra_secrets=self._extra_secrets,
                 fault_hook=self._agent_fault_hook,
                 observability=self._observability,
+                global_tool_semaphore=self._global_tool_semaphore,
             )
             if self._observability is not None and self._observability.config.enabled:
                 with self._observability.tracer.span(

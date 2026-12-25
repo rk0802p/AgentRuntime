@@ -278,6 +278,8 @@ class ApplicationService:
                 tool_registry=self.tools,
                 provider_registry=self.providers,
                 max_concurrency=self.config.max_concurrency,
+                max_active_runs=self.config.max_active_runs,
+                max_tool_concurrency=self.config.max_tool_concurrency,
                 persistence=persistence,
                 reconcilers=self._reconcilers,
                 clock=self._clock,
@@ -291,11 +293,13 @@ class ApplicationService:
         return applied
 
     async def close(self) -> None:
-        """Flush telemetry, close SQLite, and release executor ownership."""
+        """Cancel/drain active runs, flush telemetry, close SQLite, and release ownership."""
         if not self._open and self._db is None:
             return
         self._open = False
         try:
+            if self._engine is not None:
+                await self._engine.shutdown(cancel_active=True, timeout_seconds=5.0)
             if self._observability is not None:
                 self._observability.force_flush(timeout_seconds=5.0)
                 if self._owns_observability:

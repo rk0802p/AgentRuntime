@@ -101,6 +101,8 @@ class RuntimeConfiguration:
 
     database: Path = DEFAULT_DATABASE_PATH
     max_concurrency: int = 4
+    max_active_runs: int = 4
+    max_tool_concurrency: int | None = None
     security_policy: SecurityPolicy = field(default_factory=default_deny_policy)
     extra_secrets: tuple[str, ...] = ()
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
@@ -111,6 +113,10 @@ class RuntimeConfiguration:
     def __post_init__(self) -> None:
         if self.max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1.")
+        if self.max_active_runs < 1:
+            raise ValueError("max_active_runs must be >= 1.")
+        if self.max_tool_concurrency is not None and self.max_tool_concurrency < 1:
+            raise ValueError("max_tool_concurrency must be >= 1.")
         if self.max_page_size < 1:
             raise ValueError("max_page_size must be >= 1.")
 
@@ -119,6 +125,8 @@ class RuntimeConfiguration:
         return {
             "database": str(self.database),
             "max_concurrency": self.max_concurrency,
+            "max_active_runs": self.max_active_runs,
+            "max_tool_concurrency": self.max_tool_concurrency,
             "policy_id": self.security_policy.policy_id,
             "policy_version": self.security_policy.version,
             "telemetry_enabled": self.telemetry.enabled,

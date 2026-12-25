@@ -143,6 +143,7 @@ class AgentLoopRunner:
         observability: Any | None = None,
         parallel_tool_calls: bool = True,
         max_parallel_tool_calls: int = 4,
+        global_tool_semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         if max_parallel_tool_calls < 1:
             raise ValueError("max_parallel_tool_calls must be >= 1.")
@@ -151,6 +152,7 @@ class AgentLoopRunner:
         self._observability = observability
         self._parallel_tool_calls = parallel_tool_calls
         self._max_parallel_tool_calls = max_parallel_tool_calls
+        self._global_tool_semaphore = global_tool_semaphore
         self._policy = security_policy if security_policy is not None else default_deny_policy()
         self._evaluator = PolicyEvaluator(self._policy)
         self._persistence = persistence
@@ -603,14 +605,21 @@ class AgentLoopRunner:
             )
 
         try:
-            coro = invoke_registered_handler(
-                name=tool_entry.name,
-                handler=tool_entry.handler,
-                is_async=tool_entry.is_async,
-                arguments=args,
-                input_model=tool_entry.input_model,
-                output_model=tool_entry.output_model,
-            )
+
+            async def _dispatch_with_tool_slot() -> Any:
+                coro = invoke_registered_handler(
+                    name=tool_entry.name,
+                    handler=tool_entry.handler,
+                    is_async=tool_entry.is_async,
+                    arguments=args,
+                    input_model=tool_entry.input_model,
+                    output_model=tool_entry.output_model,
+                )
+                if self._global_tool_semaphore is None:
+                    return await coro
+                async with self._global_tool_semaphore:
+                    return await coro
+
             obs = self._observability
             if obs is not None and obs.config.enabled:
                 obs.metrics.increment(
@@ -629,14 +638,16 @@ class AgentLoopRunner:
                 ):
                     if effective_timeout is not None:
                         raw_out = await asyncio.wait_for(
-                            coro, timeout=max(0.001, effective_timeout)
+                            _dispatch_with_tool_slot(), timeout=max(0.001, effective_timeout)
                         )
                     else:
-                        raw_out = await coro
+                        raw_out = await _dispatch_with_tool_slot()
             elif effective_timeout is not None:
-                raw_out = await asyncio.wait_for(coro, timeout=max(0.001, effective_timeout))
+                raw_out = await asyncio.wait_for(
+                    _dispatch_with_tool_slot(), timeout=max(0.001, effective_timeout)
+                )
             else:
-                raw_out = await coro
+                raw_out = await _dispatch_with_tool_slot()
             validate_result_size(raw_out, max_bytes=max_result_bytes)
         except TimeoutError:
             if self._persistence is not None:
