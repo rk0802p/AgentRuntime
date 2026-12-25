@@ -1,9 +1,12 @@
+import { useState } from "react";
 import { RequireSession } from "@/features/auth/RequireSession";
+import { useAuth } from "@/features/auth/AuthContext";
 import { useRuntimeHealthQuery, useRuntimeStatusQuery } from "@/lib/query/hooks";
 import { StudioApiError } from "@/lib/api/errors";
 import { Button } from "@/components/ui/Button";
 import { ErrorState, LoadingSkeleton, Notice } from "@/components/ui/States";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import type { DatabaseIntegrityResponse } from "@/types/api";
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -15,9 +18,33 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 }
 
 function DiagnosticsContent() {
+  const { apiClient, identity } = useAuth();
   const healthQuery = useRuntimeHealthQuery();
   const statusQuery = useRuntimeStatusQuery();
   const status = statusQuery.data;
+  const isOperator = identity?.role === "operator";
+
+  const [dbCheckLoading, setDbCheckLoading] = useState(false);
+  const [dbCheckResult, setDbCheckResult] = useState<DatabaseIntegrityResponse | null>(null);
+  const [dbCheckError, setDbCheckError] = useState<string | null>(null);
+
+  async function runDbIntegrityCheck() {
+    setDbCheckLoading(true);
+    setDbCheckError(null);
+    try {
+      const report = await apiClient.getDatabaseIntegrity();
+      setDbCheckResult(report);
+    } catch (err) {
+      setDbCheckResult(null);
+      setDbCheckError(
+        err instanceof StudioApiError
+          ? `${err.code}: ${err.message}`
+          : "Database integrity check failed.",
+      );
+    } finally {
+      setDbCheckLoading(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -112,11 +139,56 @@ function DiagnosticsContent() {
               </dl>
             </div>
 
+            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  SQLite Integrity Check
+                </h2>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!isOperator || dbCheckLoading}
+                  onClick={() => void runDbIntegrityCheck()}
+                >
+                  {dbCheckLoading ? "Checking…" : "Run db check"}
+                </Button>
+              </div>
+              <div className="space-y-2 px-4 py-3 text-xs text-[var(--text-secondary)]">
+                {!isOperator ? (
+                  <p>
+                    Requires an <code>operator</code> token to run{" "}
+                    <code>GET /api/v1/runtime/db-check</code>.
+                  </p>
+                ) : dbCheckError ? (
+                  <p className="text-[var(--danger)]">{dbCheckError}</p>
+                ) : dbCheckResult ? (
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span>Result:</span>
+                      <StatusBadge
+                        label={dbCheckResult.ok ? "OK" : "Issues found"}
+                        tone={dbCheckResult.ok ? "success" : "danger"}
+                      />
+                    </div>
+                    <p className="font-mono">
+                      Messages: {dbCheckResult.integrity_messages.join(", ")}
+                    </p>
+                    <p className="font-mono">
+                      Foreign-key violations: {dbCheckResult.foreign_key_violations.length}
+                    </p>
+                  </div>
+                ) : (
+                  <p>
+                    Runs read-only <code>PRAGMA integrity_check</code> and{" "}
+                    <code>PRAGMA foreign_key_check</code> on the local SQLite database.
+                  </p>
+                )}
+              </div>
+            </div>
+
             <Notice tone="info" title="Diagnostic scope">
               Raw local filesystem paths, provider credentials, environment variables, and stack
-              traces are intentionally excluded from this view. Note: SQLite{" "}
-              <code>PRAGMA integrity_check</code> is available via the CLI (
-              <code>agentruntime db check</code>) and is not currently exposed as a REST endpoint.
+              traces are intentionally excluded from this view.
             </Notice>
           </section>
         </div>

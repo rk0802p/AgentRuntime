@@ -30,6 +30,11 @@ function makeFakeClient(overrides: Partial<StudioApiClient> = {}): StudioApiClie
   return {
     getHealth: vi.fn().mockResolvedValue({ status: "ok", version: "0.1.0" }),
     getRuntimeStatus: vi.fn().mockResolvedValue(SAMPLE_STATUS),
+    getDatabaseIntegrity: vi.fn().mockResolvedValue({
+      ok: true,
+      integrity_messages: ["ok"],
+      foreign_key_violations: [],
+    }),
     getMetrics: vi.fn(),
     listWorkflows: vi.fn().mockResolvedValue([]),
     listRuns: vi.fn().mockResolvedValue([]),

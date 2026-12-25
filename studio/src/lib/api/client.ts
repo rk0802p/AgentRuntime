@@ -28,6 +28,7 @@ import type {
   AuthMeResponse,
   CancelRunRequest,
   CancelRunResponse,
+  DatabaseIntegrityResponse,
   EventPageResponse,
   HealthResponse,
   PersistedMetricsSummary,
@@ -301,6 +302,24 @@ export function createApiClient(options: ApiClientOptions = {}) {
     async getRuntimeStatus(reqOpts: RequestOptions = {}): Promise<SafeRuntimeStatus> {
       const data = await requestJson("/api/v1/runtime/status", reqOpts);
       return parseRuntimeStatus(data);
+    },
+
+    async getDatabaseIntegrity(reqOpts: RequestOptions = {}): Promise<DatabaseIntegrityResponse> {
+      const data = await requestJson("/api/v1/runtime/db-check", reqOpts);
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        typeof (data as { ok?: unknown }).ok !== "boolean" ||
+        !Array.isArray((data as { integrity_messages?: unknown }).integrity_messages) ||
+        !Array.isArray((data as { foreign_key_violations?: unknown }).foreign_key_violations)
+      ) {
+        throw new StudioApiError({
+          kind: "malformed_response",
+          code: "INVALID_DB_CHECK_RESPONSE",
+          message: "Database integrity check returned an unexpected payload.",
+        });
+      }
+      return data as DatabaseIntegrityResponse;
     },
 
     async getMetrics(reqOpts: RequestOptions = {}): Promise<PersistedMetricsSummary> {

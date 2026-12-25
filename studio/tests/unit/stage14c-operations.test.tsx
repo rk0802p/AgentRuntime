@@ -51,6 +51,11 @@ function makeClient(overrides: Partial<StudioApiClient> = {}): StudioApiClient {
       telemetry_enabled: false,
       dependencies: { cli: true, api: true, mcp: true, otel: true },
     }),
+    getDatabaseIntegrity: vi.fn().mockResolvedValue({
+      ok: true,
+      integrity_messages: ["ok"],
+      foreign_key_violations: [],
+    }),
     getMetrics: vi.fn(),
     listWorkflows: vi.fn().mockResolvedValue([]),
     listRuns: vi.fn().mockResolvedValue([]),

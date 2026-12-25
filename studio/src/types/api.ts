@@ -21,6 +21,17 @@ export interface HealthResponse {
   version: string;
 }
 
+export interface DatabaseIntegrityResponse {
+  ok: boolean;
+  integrity_messages: string[];
+  foreign_key_violations: Array<{
+    table: string;
+    rowid: number;
+    parent: string;
+    fkid: number;
+  }>;
+}
+
 export interface RuntimeStatusRaw {
   version: string;
   database_path: string;
