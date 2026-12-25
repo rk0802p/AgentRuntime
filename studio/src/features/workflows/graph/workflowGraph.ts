@@ -26,6 +26,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   isUnknownType: boolean;
   hasRetryPolicy: boolean;
   requiresApproval: boolean;
+  isAllSettledJoin: boolean;
   dependencyCount: number;
   inputRefCount: number;
 }
@@ -41,7 +42,19 @@ export interface GraphEdgeRecord {
   source: string;
   target: string;
   edgeKind: "dependency" | "data_ref";
+  isConditional?: boolean;
   label?: string;
+}
+
+function formatBranchConditionLabel(when: {
+  output_key: string;
+  operator: string;
+  value?: unknown;
+}): string {
+  if (when.operator === "truthy") return `when ${when.output_key}`;
+  if (when.operator === "falsy") return `when !${when.output_key}`;
+  const rendered = JSON.stringify(when.value);
+  return `when ${when.output_key} ${when.operator} ${rendered}`;
 }
 
 export interface WorkflowGraphResult {
@@ -248,12 +261,14 @@ export function buildWorkflowGraph(definition: WorkflowDefinitionSchema): Workfl
       const edgeId = `dep:${dep.step_id}->${step.id}`;
       if (!seenDepEdges.has(edgeId)) {
         seenDepEdges.add(edgeId);
+        const conditionLabel = dep.when ? formatBranchConditionLabel(dep.when) : undefined;
         dependencyEdges.push({
           id: edgeId,
           source: dep.step_id,
           target: step.id,
           edgeKind: "dependency",
-          label: dep.required_output ?? undefined,
+          isConditional: Boolean(dep.when),
+          label: conditionLabel ?? dep.required_output ?? undefined,
         });
       }
     }
@@ -302,6 +317,7 @@ export function buildWorkflowGraph(definition: WorkflowDefinitionSchema): Workfl
           isUnknownType: !KNOWN_STEP_TYPES.has(step.type),
           hasRetryPolicy: (step.retry_policy?.max_attempts ?? 1) > 1,
           requiresApproval: step.approval === "required",
+          isAllSettledJoin: step.join_policy === "all_settled",
           dependencyCount: step.depends_on.length,
           inputRefCount: Object.keys(step.input_refs).length,
         },

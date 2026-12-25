@@ -1031,6 +1031,7 @@ class SQLitePersistence:
         correlation_id: str,
         step_id: str,
         reason: str,
+        skip_cause: str = "dependency_blocked",
         timestamp: datetime | None = None,
     ) -> ExecutionEvent:
         """Atomically transition step to SKIPPED, emit event, and checkpoint."""
@@ -1066,7 +1067,7 @@ class SQLitePersistence:
                 step_id=step_id,
                 step_run_id=str(row["step_run_id"]),
                 logical_operation_id=str(row["logical_operation_id"]),
-                payload={"reason": reason},
+                payload={"reason": reason, "skip_cause": skip_cause},
                 timestamp=now,
             )
             await self._maybe_checkpoint_in_tx(conn, run_id=run_id, event=event)

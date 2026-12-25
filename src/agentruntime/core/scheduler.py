@@ -15,7 +15,12 @@ from agentruntime.models.common import canonical_json, deep_thaw, sha256_hex
 from agentruntime.models.events import EventType
 from agentruntime.models.execution import RunStatus, StepAttempt, StepStatus
 from agentruntime.models.tool import SideEffectCategory
-from agentruntime.models.workflow import ApprovalRequirement, StepDefinition, StepType
+from agentruntime.models.workflow import (
+    ApprovalRequirement,
+    JoinPolicy,
+    StepDefinition,
+    StepType,
+)
 from agentruntime.reliability.errors import (
     ErrorCategory,
     classify_exception,
@@ -455,6 +460,7 @@ class DAGScheduler:
         step_id: str,
         *,
         reason: str,
+        skip_cause: str = "dependency_blocked",
     ) -> None:
         committed = None
         if self._persistence is not None:
@@ -463,8 +469,14 @@ class DAGScheduler:
                 correlation_id=ctx.correlation_id,
                 step_id=step_id,
                 reason=reason,
+                skip_cause=skip_cause,
             )
-        ctx.mark_step_skipped(step_id, reason=reason, committed_event=committed)
+        ctx.mark_step_skipped(
+            step_id,
+            reason=reason,
+            skip_cause=skip_cause,
+            committed_event=committed,
+        )
 
     async def _mark_step_ready(self, ctx: InMemoryRunContext, step_id: str) -> None:
         committed = None
@@ -936,44 +948,106 @@ class DAGScheduler:
             while True:
                 cancel_requested = await self._check_cancellation(ctx)
 
-                # 1. Propagate skips to PENDING steps with failed/skipped/unknown deps.
+                # 1. Propagate skips/failures for blocked deps or unsatisfied conditions.
+                unselected_causes = {"unselected_branch", "all_branches_unselected"}
                 skipped_any = True
                 while skipped_any:
                     skipped_any = False
                     for step in ctx.workflow.steps:
                         if ctx.get_step_status(step.id) is not StepStatus.PENDING:
                             continue
+                        is_all_settled = step.join_policy is JoinPolicy.ALL_SETTLED
+                        skip_decision: tuple[str, str] | None = None
+                        fail_missing_output: str | None = None
                         for dep in step.depends_on:
                             dep_status = ctx.get_step_status(dep.step_id)
-                            if dep_status in {
-                                StepStatus.FAILED,
-                                StepStatus.SKIPPED,
-                                StepStatus.UNKNOWN_OUTCOME,
-                                StepStatus.CANCELLED,
-                            }:
+                            if dep_status is StepStatus.FAILED:
+                                skip_decision = (
+                                    f"Blocked by failed dependency '{dep.step_id}'.",
+                                    "failed_dependency",
+                                )
+                                break
+                            if dep_status is StepStatus.CANCELLED:
+                                skip_decision = (
+                                    f"Blocked by cancelled dependency '{dep.step_id}'.",
+                                    "cancelled_dependency",
+                                )
+                                break
+                            if dep_status is StepStatus.UNKNOWN_OUTCOME:
+                                skip_decision = (
+                                    f"Blocked by unknown_outcome dependency '{dep.step_id}'.",
+                                    "unknown_outcome_dependency",
+                                )
+                                break
+                            if dep_status is StepStatus.SKIPPED:
+                                dep_cause = ctx.skipped_causes.get(
+                                    dep.step_id, "dependency_blocked"
+                                )
+                                is_unselected = dep_cause in unselected_causes
+                                if is_all_settled and is_unselected:
+                                    continue
+                                if is_unselected:
+                                    skip_decision = (
+                                        f"Upstream branch '{dep.step_id}' was not selected.",
+                                        "unselected_branch",
+                                    )
+                                else:
+                                    skip_decision = (
+                                        f"Blocked by skipped dependency '{dep.step_id}'.",
+                                        dep_cause,
+                                    )
+                                break
+                            if dep_status is StepStatus.SUCCEEDED and dep.when is not None:
+                                upstream_out = ctx.outputs.get(dep.step_id) or {}
+                                if dep.when.output_key not in upstream_out:
+                                    fail_missing_output = (
+                                        f"Step '{step.id}' branch condition references output "
+                                        f"'{dep.when.output_key}' from '{dep.step_id}', "
+                                        "which was not produced at runtime."
+                                    )
+                                    break
+                                if not dep.when.evaluate(upstream_out):
+                                    skip_decision = (
+                                        f"Branch condition on '{dep.step_id}."
+                                        f"{dep.when.output_key}' "
+                                        f"({dep.when.operator.value}) evaluated to false.",
+                                        "unselected_branch",
+                                    )
+                                    break
+                        if fail_missing_output is not None:
+                            await self._mark_step_ready(ctx, step.id)
+                            await self._fail_step_without_attempt(
+                                ctx,
+                                step.id,
+                                error_code="MISSING_REQUIRED_OUTPUT",
+                                error_message=fail_missing_output,
+                            )
+                            skipped_any = True
+                            continue
+                        if skip_decision is not None:
+                            await self._mark_step_skipped(
+                                ctx,
+                                step.id,
+                                reason=skip_decision[0],
+                                skip_cause=skip_decision[1],
+                            )
+                            skipped_any = True
+                            continue
+                        if is_all_settled and step.depends_on:
+                            dep_statuses = [
+                                ctx.get_step_status(dep.step_id) for dep in step.depends_on
+                            ]
+                            if all(st is StepStatus.SKIPPED for st in dep_statuses):
                                 await self._mark_step_skipped(
                                     ctx,
                                     step.id,
                                     reason=(
-                                        f"Blocked by {dep_status.value} dependency '{dep.step_id}'."
+                                        f"All upstream dependencies for join step '{step.id}' "
+                                        "were unselected."
                                     ),
+                                    skip_cause="all_branches_unselected",
                                 )
                                 skipped_any = True
-                                break
-                            if dep_status is StepStatus.SUCCEEDED and dep.when is not None:
-                                upstream_out = ctx.outputs.get(dep.step_id) or {}
-                                if not dep.when.evaluate(upstream_out):
-                                    await self._mark_step_skipped(
-                                        ctx,
-                                        step.id,
-                                        reason=(
-                                            f"Branch condition on '{dep.step_id}."
-                                            f"{dep.when.output_key}' "
-                                            f"({dep.when.operator.value}) evaluated to false."
-                                        ),
-                                    )
-                                    skipped_any = True
-                                    break
 
                 # 2. Release due WAITING_RETRY steps whose scheduled time has elapsed.
                 now = self._clock.now()
@@ -1031,12 +1105,27 @@ class DAGScheduler:
                         ctx.release_step_retry_to_ready(step.id, committed_event=committed)
                         claimed.discard(step.id)
 
-                # 3. Promote PENDING steps whose dependencies all SUCCEEDED to READY.
+                # 3. Promote PENDING steps whose dependency join contract is satisfied to READY.
                 if not cancel_requested:
                     for step in ctx.workflow.steps:
                         if ctx.get_step_status(step.id) is not StepStatus.PENDING:
                             continue
-                        if all(
+                        if step.join_policy is JoinPolicy.ALL_SETTLED:
+                            dep_statuses = [
+                                ctx.get_step_status(dep.step_id) for dep in step.depends_on
+                            ]
+                            all_settled = all(
+                                st is StepStatus.SUCCEEDED
+                                or (
+                                    st is StepStatus.SKIPPED
+                                    and ctx.skipped_causes.get(dep.step_id) in unselected_causes
+                                )
+                                for st, dep in zip(dep_statuses, step.depends_on, strict=True)
+                            )
+                            has_succeeded = any(st is StepStatus.SUCCEEDED for st in dep_statuses)
+                            if all_settled and has_succeeded:
+                                await self._mark_step_ready(ctx, step.id)
+                        elif all(
                             ctx.get_step_status(dep.step_id) is StepStatus.SUCCEEDED
                             for dep in step.depends_on
                         ):

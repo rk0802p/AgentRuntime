@@ -92,8 +92,15 @@ export function StepInspectorPanel({
         <Notice tone="warning" title="Waiting for human approval">
           <span className="inline-flex items-center gap-1">
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Stage 14B is read-only. Approval decisions will be introduced in Stage 14C.
+            Review and decide this pending request on the Approvals page (operator role required).
           </span>
+        </Notice>
+      ) : null}
+
+      {runtimeStep?.status === "skipped" ? (
+        <Notice tone="info" title="Step skipped">
+          Inspect step events to distinguish an intentionally unselected conditional branch from a
+          step blocked by a failed, cancelled, or unknown-outcome dependency.
         </Notice>
       ) : null}
 
@@ -218,6 +225,34 @@ export function StepInspectorPanel({
 
       {runtimeStep?.output !== null && runtimeStep?.output !== undefined ? (
         <SafeJsonInspector value={runtimeStep.output} label="Step output (redacted)" />
+      ) : null}
+
+      {stepDef?.depends_on.some((dep) => dep.when) || stepDef?.join_policy === "all_settled" ? (
+        <details className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+          <summary className="cursor-pointer font-medium text-[var(--text-secondary)]">
+            Branching &amp; join contract
+          </summary>
+          <div className="mt-2 space-y-1.5">
+            {stepDef.join_policy ? (
+              <p className="font-mono text-[11px] text-[var(--text-secondary)]">
+                Join policy: {stepDef.join_policy}
+              </p>
+            ) : null}
+            {stepDef.depends_on
+              .filter((dep) => dep.when)
+              .map((dep) => (
+                <p
+                  key={`${dep.step_id}-${dep.when?.output_key}`}
+                  className="font-mono text-[11px] text-[var(--status-warning-fg)]"
+                >
+                  {dep.step_id}.{dep.when?.output_key} {dep.when?.operator}{" "}
+                  {dep.when?.operator === "truthy" || dep.when?.operator === "falsy"
+                    ? ""
+                    : JSON.stringify(dep.when?.value)}
+                </p>
+              ))}
+          </div>
+        </details>
       ) : null}
 
       {stepDef?.retry_policy ? (

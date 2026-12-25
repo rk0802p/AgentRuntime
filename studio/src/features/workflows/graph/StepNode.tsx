@@ -121,6 +121,15 @@ export function StepNode({ data }: NodeProps) {
             <span>Approval</span>
           </span>
         ) : null}
+
+        {nodeData.isAllSettledJoin ? (
+          <span
+            className="inline-flex items-center rounded bg-[var(--status-info-bg)] px-1 py-0.5 font-mono text-[10px] text-[var(--status-info-fg)]"
+            title="Fan-in join executes once all upstream branches settle with at least one success"
+          >
+            join:settled
+          </span>
+        ) : null}
       </div>
 
       <Handle

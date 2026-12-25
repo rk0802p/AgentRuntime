@@ -126,9 +126,16 @@ export interface PersistedMetricsSummary {
 // Stage 14B — Workflow detail, execution inspection, events & observability
 // ---------------------------------------------------------------------------
 
+export interface BranchConditionSchema {
+  output_key: string;
+  operator: string;
+  value?: unknown;
+}
+
 export interface StepDependencySchema {
   step_id: string;
   required_output: string | null;
+  when?: BranchConditionSchema | null;
 }
 
 export interface OutputRefSchema {
@@ -159,6 +166,7 @@ export interface StepDefinitionSchema {
   inputs: Record<string, unknown>;
   input_refs: Record<string, OutputRefSchema>;
   outputs: string[];
+  join_policy?: string;
   retry_policy: RetryPolicySchema | null;
   timeout_seconds: number | null;
   approval: string;

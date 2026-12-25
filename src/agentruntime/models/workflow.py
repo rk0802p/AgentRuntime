@@ -92,6 +92,13 @@ class ConditionOperator(StrEnum):
     FALSY = "falsy"
 
 
+class JoinPolicy(StrEnum):
+    """Explicit fan-in dependency contract for steps with multiple upstream dependencies."""
+
+    ALL_SUCCEEDED = "all_succeeded"
+    ALL_SETTLED = "all_settled"
+
+
 class BranchCondition(FrozenContract):
     """Typed, canonical-JSON-validated predicate evaluated against an upstream step output."""
 
@@ -177,9 +184,17 @@ class StepDefinition(FrozenContract):
     inputs: Mapping[str, Any] = Field(default_factory=dict, validate_default=True)
     input_refs: Mapping[str, OutputRef] = Field(default_factory=dict, validate_default=True)
     outputs: tuple[OutputKey, ...] = ()
+    join_policy: JoinPolicy = JoinPolicy.ALL_SUCCEEDED
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     timeout_seconds: float | None = Field(default=None, gt=0.0, le=86400.0)
     approval: ApprovalRequirement = ApprovalRequirement.NONE
+
+    @model_serializer(mode="wrap")
+    def _serialize_omitting_default_join_policy(self, handler: Any) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("join_policy") == JoinPolicy.ALL_SUCCEEDED.value:
+            data.pop("join_policy", None)
+        return data
 
     @field_validator("inputs", mode="after")
     @classmethod

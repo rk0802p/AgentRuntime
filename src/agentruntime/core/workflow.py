@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Set as AbstractSet
 
 from agentruntime.exceptions import WorkflowValidationError
-from agentruntime.models.workflow import StepDefinition, StepType, WorkflowDefinition
+from agentruntime.models.workflow import JoinPolicy, StepDefinition, StepType, WorkflowDefinition
 
 
 def _compute_ancestors(
@@ -57,6 +57,12 @@ def validate_workflow_structure(workflow: WorkflowDefinition) -> list[str]:
     in_degree: dict[str, int] = {step.id: 0 for step in workflow.steps}
 
     for step in workflow.steps:
+        if step.join_policy is JoinPolicy.ALL_SETTLED and not step.depends_on:
+            raise WorkflowValidationError(
+                f"Step '{step.id}' uses join_policy='all_settled' without any dependencies.",
+                code="INVALID_JOIN_POLICY",
+                details={"step_id": step.id},
+            )
         seen_deps: set[str] = set()
         for dep in step.depends_on:
             if dep.step_id == step.id:
