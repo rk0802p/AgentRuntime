@@ -15,8 +15,9 @@ MAX_WORKFLOW_FILE_BYTES = 2_097_152  # 2 MiB
 class Workflow:
     """Ergonomic wrapper around a validated immutable ``WorkflowDefinition``.
 
-    JSON is the canonical workflow definition format. YAML is intentionally not
-    supported in v1 to avoid unsafe parser complexity and keep the core minimal.
+    JSON is the canonical workflow definition format. Safe bounded YAML loading is
+    available opt-in via ``Workflow.from_yaml()`` or ``Workflow.from_file(..., allow_yaml=True)``
+    when the optional ``agentruntime[yaml]`` extra is installed.
     """
 
     def __init__(self, definition: WorkflowDefinition) -> None:
@@ -35,18 +36,35 @@ class Workflow:
         return cls(WorkflowDefinition.from_json(raw_json))
 
     @classmethod
-    def from_file(cls, path: str | Path) -> Workflow:
+    def from_yaml(cls, raw_yaml: str) -> Workflow:
+        from agentruntime.core.yaml_loader import load_workflow_yaml
+
+        return cls(load_workflow_yaml(raw_yaml))
+
+    @classmethod
+    def from_file(cls, path: str | Path, *, allow_yaml: bool = False) -> Workflow:
         file_path = Path(path)
         if not file_path.exists():
             raise WorkflowValidationError(
                 f"Workflow file does not exist: '{file_path}'.",
                 code="WORKFLOW_FILE_NOT_FOUND",
             )
-        if file_path.suffix.lower() in {".yaml", ".yml"}:
-            raise WorkflowValidationError(
-                "YAML workflow files are not supported; use canonical JSON format.",
-                code="UNSUPPORTED_WORKFLOW_FORMAT",
-            )
+        suffix = file_path.suffix.lower()
+        if suffix in {".yaml", ".yml"}:
+            if not allow_yaml:
+                raise WorkflowValidationError(
+                    "YAML workflow files are disabled by default; pass allow_yaml=True "
+                    "or convert to canonical JSON format.",
+                    code="UNSUPPORTED_WORKFLOW_FORMAT",
+                )
+            size = file_path.stat().st_size
+            if size > MAX_WORKFLOW_FILE_BYTES:
+                raise WorkflowValidationError(
+                    "Workflow file exceeds maximum allowed size "
+                    f"({MAX_WORKFLOW_FILE_BYTES} bytes).",
+                    code="WORKFLOW_FILE_TOO_LARGE",
+                )
+            return cls.from_yaml(file_path.read_text(encoding="utf-8"))
         size = file_path.stat().st_size
         if size > MAX_WORKFLOW_FILE_BYTES:
             raise WorkflowValidationError(
