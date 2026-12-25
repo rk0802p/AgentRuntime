@@ -305,7 +305,14 @@ def main() -> None:
                 ),
             ),
         )
-        app = create_app(service, api_config=api_cfg, manage_service_lifecycle=True)
+        dist_dir_raw = os.environ.get("STUDIO_E2E_DIST_DIR")
+        studio_dist_dir = Path(dist_dir_raw) if dist_dir_raw else None
+        app = create_app(
+            service,
+            api_config=api_cfg,
+            manage_service_lifecycle=True,
+            studio_dist_dir=studio_dist_dir,
+        )
         uvicorn.run(app, host=host, port=port, log_level="warning")
 
 

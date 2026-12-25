@@ -74,8 +74,13 @@ class LocalJsonSpanExporter(SpanExporter):
 
     Supports optional bounded in-memory retention (``max_in_memory_spans``),
     optional size-based JSONL log rotation (``max_file_bytes`` / ``max_backup_files``),
-    and optional ``durable_fsync=True`` for completed-span crash durability at the
-    cost of an ``os.fsync`` per exported batch.
+    and optional ``durable_fsync=True``.
+
+    Durability boundary: ``durable_fsync=True`` flushes and calls ``os.fsync()`` on
+    each **exported batch** after writing it to disk. It does NOT guarantee recovery
+    of in-flight spans that have not ended, spans still buffered in an OpenTelemetry
+    ``BatchSpanProcessor``, or spans dropped before ``export()`` is called during an
+    abrupt termination (e.g., ``SIGKILL`` / ``os._exit``).
     """
 
     def __init__(
